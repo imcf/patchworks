@@ -70,7 +70,7 @@ def test_lut_scratch_dir_removes_only_stale_lut_dirs(monkeypatch, tmp_path):
     labels = tmp_path / "image.zarr" / "labels"
     out = labels / "nuclei"
     out.mkdir(parents=True)
-    old = time.time() - 3 * 24 * 3600
+    old = time.time() - 10 * 24 * 3600
     stale_outside = tmp_path / "_pws_lut_dead"
     stale_inside = labels / "_pws_lut_legacy"
     fresh = tmp_path / "_pws_lut_running"

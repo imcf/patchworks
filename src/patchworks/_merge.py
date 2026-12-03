@@ -1112,9 +1112,10 @@ def _remove_scratch(cleanup_path: str | None) -> None:
 
 
 _LUT_PREFIX = "_pws_lut_"
-# A merge keeps its LUT directory for hours at most; a day-old one was left by
-# a killed run (SLURM time limit, OOM), not by a merge still running.
-_LUT_STALE_SECONDS = 24 * 3600
+# A merge keeps its LUT directory for its relabel pass only, which on a huge
+# store can still run past a day; a week-old one was left by a killed run
+# (SLURM time limit, OOM), not by a merge still running.
+_LUT_STALE_SECONDS = 7 * 24 * 3600
 
 
 def _store_free_scratch_parent(path: str) -> str:
