@@ -36,6 +36,7 @@ from patchworks.plugins.ome_zarr import (
 )
 
 from _pw import (
+    check_halos,
     halo_path,
     load_tiles_json,
     merge_connectivity,
@@ -198,6 +199,9 @@ def finish(group, record=None, objects=None) -> None:
     write_seam_report(group, record)
     write_object_table(group, objects or {})
     shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
+    # Last, with the sums: a merge killed before here and retried by
+    # Snakemake still needs the halos to stitch as the first attempt did.
+    shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     if not in_place:
         # The scratch store and its marker go together, or a rerun would
         # segment into a store that no longer exists.
@@ -320,6 +324,10 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
+if cfg.get("stitch", "touch") == "iou":
+    # A missing halo file would silently degrade the stitching.
+    check_halos(halo_path(work_dir, label_name), label_counts)
+
 _, n_objects = merge_tile_labels(
     target_path,
     write_to=label_group if not in_place else target_path,
@@ -345,7 +353,6 @@ _, n_objects = merge_tile_labels(
     max_voxels=max_voxels if fused else None,
     objects_out=objects,
 )
-shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
 
 # The size filter judges whole objects, never one tile's fragment, and runs
 # before the pyramid so every level reflects it.

@@ -2991,3 +2991,56 @@ def test_merged_labels_are_written_for_viewers(
     assert not is_stale(path) and len(read_columns(path)["label"]) == 2
     entries = read_ngff_attr(group.attrs, "image-label")["properties"]
     assert [e["label-value"] for e in entries] == [1, 2]
+
+
+def test_merge_keeps_the_halos_until_the_run_is_complete():
+    """The halos are removed by `finish()`, not right after the merge.
+
+    The steps after `merge_tile_labels` (volume filter, resharding, pyramid,
+    object table) can be killed and retried by Snakemake; a non-in-place
+    retry merges again from the stage. With the halos gone, `stitch: iou`
+    would silently fall back to the IoU of the boundary slices.
+    """
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    cleanup = (
+        "shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)"
+    )
+    assert src.count(cleanup) == 1
+    finish = src.index("def finish(")
+    assert finish < src.index(cleanup) < src.index("snakemake.output[0]")
+    assert src.index("register_labels(\n") > src.index("merge_tile_labels(")
+    # Defined before the pyramid is registered, so run after it.
+    assert finish < src.index("group = register_labels(")
+    assert src.rindex("finish(group, record, objects)") > src.index(
+        "group = register_labels("
+    )
+    # Dropped together with the sums, before the stage-deletion block.
+    parts = src.index("shutil.rmtree(parts_path(work_dir, label_name)")
+    assert (
+        parts
+        < src.index(cleanup)
+        < src.index("if not in_place:\n        # The scratch")
+    )
+    # And checked before the merge reads them.
+    assert src.index("check_halos(") < src.index(
+        "_, n_objects = merge_tile_labels("
+    )
+
+
+def test_check_halos_refuses_missing_halo_files(tmp_path):
+    """A tile with labels and no halo file must fail, not degrade silently."""
+    import sys
+
+    sys.path.insert(0, str(_workflow_dir() / "scripts"))
+    import pytest
+    from _pw import check_halos
+
+    halo = tmp_path / "halo"
+    # Directory missing, every tile with labels lacks its file.
+    with pytest.raises(RuntimeError, match="Segment again"):
+        check_halos(halo, {0: 3, 1: 0})
+    halo.mkdir()
+    np.savez(halo / "0.npz", n=np.asarray(3))
+    check_halos(halo, {0: 3, 1: 0})  # tile 1 has no labels: needs no file
+    with pytest.raises(RuntimeError, match=r"\[2\]"):
+        check_halos(halo, {0: 3, 1: 0, 2: 1})
