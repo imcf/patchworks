@@ -27,6 +27,7 @@ image in one OME-Zarr, with a table of every object.
 
 | You want to | Read |
 | --- | --- |
+| Do a first run quickly, from a web form on a SLURM cluster | [Quick start](quickstart.md) |
 | Try it on an image from Python | [Getting started](getting_started.md) |
 | Segment a large image on a SLURM cluster, maybe several stains related to each other | [Cluster workflow](guide/snakemake.md) |
 | Run one step from a terminal | [Command line](guide/cli.md) |

@@ -1,5 +1,7 @@
 # Cluster workflow (Snakemake + SLURM)
 
+New to patchworks? Start with the [quick start](../quickstart.md).
+
 The `workflow/` directory runs patchworks on a SLURM cluster: the image is
 converted once, its tiles are segmented as GPU jobs in parallel, and the
 results are merged into the store, with an object table per label image.

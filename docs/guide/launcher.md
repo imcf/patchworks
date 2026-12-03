@@ -1,5 +1,7 @@
 # Web launcher
 
+New to patchworks? Start with the [quick start](../quickstart.md).
+
 A small web app that runs the [cluster workflow](snakemake.md) from a form:
 it logs in over SSH, writes a valid config, starts the run and shows its
 progress. It does nothing the command line cannot; it is for people who do

@@ -39,6 +39,7 @@ extra_css:
 
 nav:
 - Home: index.md
+- Quick start: quickstart.md
 - Getting Started: getting_started.md
 - User Guide:
   - Cluster workflow: guide/snakemake.md
