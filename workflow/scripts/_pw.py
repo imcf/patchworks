@@ -1281,6 +1281,34 @@ def parts_path(work_dir, label_name):
     return str(Path(work_dir) / label_name / "parts")
 
 
+def halos_needed(cfg, in_place, target_attrs):
+    """Tell whether the merge about to run reads the halo files.
+
+    Not when the stitching is not IoU, nor when an in-place merge already
+    finished (its state is `done`: the merge only returns its count). Such a
+    rerun happens when a job was killed inside `finish()`, after the halos
+    were removed.
+
+    Parameters
+    ----------
+    cfg : dict
+        The run's config (`stitch` is read).
+    in_place : bool
+        Whether the merge rewrites the segmented store itself.
+    target_attrs : dict
+        The attributes of the array the in-place merge writes to.
+
+    Returns
+    -------
+    bool
+    """
+    if cfg.get("stitch", "touch") != "iou":
+        return False
+    return not (
+        in_place and target_attrs.get("patchworks_merge_state") == "done"
+    )
+
+
 def check_halos(halo_dir, label_counts):
     """Refuse an IoU merge whose halo files are gone.
 

@@ -38,6 +38,7 @@ from patchworks.plugins.ome_zarr import (
 from _pw import (
     check_halos,
     halo_path,
+    halos_needed,
     load_tiles_json,
     merge_connectivity,
     parts_path,
@@ -199,14 +200,16 @@ def finish(group, record=None, objects=None) -> None:
     write_seam_report(group, record)
     write_object_table(group, objects or {})
     shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
-    # Last, with the sums: a merge killed before here and retried by
-    # Snakemake still needs the halos to stitch as the first attempt did.
-    shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     if not in_place:
         # The scratch store and its marker go together, or a rerun would
         # segment into a store that no longer exists.
         shutil.rmtree(stage_path(work_dir, label_name), ignore_errors=True)
         Path(f"{stage_path(work_dir, label_name)}.done").unlink(missing_ok=True)
+    # After the stage: a rerun of a merge killed before here (the stage still
+    # there) must stitch with the halos as the first attempt did; one killed
+    # after the stage is gone takes the finish-only path above, which reads
+    # none.
+    shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     print(f"[patchworks] labels written to {group}")
     open(snakemake.output[0], "w").close()  # noqa: F821
 
@@ -324,7 +327,7 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
-if cfg.get("stitch", "touch") == "iou":
+if halos_needed(cfg, in_place, dict(staged.attrs)):
     # A missing halo file would silently degrade the stitching.
     check_halos(halo_path(work_dir, label_name), label_counts)
 

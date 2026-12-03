@@ -3014,13 +3014,11 @@ def test_merge_keeps_the_halos_until_the_run_is_complete():
     assert src.rindex("finish(group, record, objects)") > src.index(
         "group = register_labels("
     )
-    # Dropped together with the sums, before the stage-deletion block.
-    parts = src.index("shutil.rmtree(parts_path(work_dir, label_name)")
-    assert (
-        parts
-        < src.index(cleanup)
-        < src.index("if not in_place:\n        # The scratch")
-    )
+    # After the stage-deletion block, so a rerun finds either the halos and
+    # the stage, or neither (and takes the finish-only path).
+    stage = src.index('Path(f"{stage_path(work_dir, label_name)}.done")')
+    assert stage < src.index(cleanup)
+    assert src.index(cleanup) < src.index('print(f"[patchworks] labels written')
     # And checked before the merge reads them.
     assert src.index("check_halos(") < src.index(
         "_, n_objects = merge_tile_labels("
@@ -3044,3 +3042,20 @@ def test_check_halos_refuses_missing_halo_files(tmp_path):
     check_halos(halo, {0: 3, 1: 0})  # tile 1 has no labels: needs no file
     with pytest.raises(RuntimeError, match=r"\[2\]"):
         check_halos(halo, {0: 3, 1: 0, 2: 1})
+
+
+def test_halos_needed_only_when_the_merge_will_run():
+    """A finished in-place merge, or a non-IoU one, must not demand halos."""
+    sys.path.insert(0, str(_workflow_dir() / "scripts"))
+    from _pw import halos_needed
+
+    assert halos_needed({"stitch": "iou"}, False, {})
+    assert halos_needed({"stitch": "iou"}, True, {})
+    assert halos_needed(
+        {"stitch": "iou"}, True, {"patchworks_merge_state": "running"}
+    )
+    assert not halos_needed(
+        {"stitch": "iou"}, True, {"patchworks_merge_state": "done"}
+    )
+    assert not halos_needed({"stitch": "touch"}, False, {})
+    assert not halos_needed({}, True, {})
