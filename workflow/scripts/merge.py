@@ -199,16 +199,17 @@ def finish(group, record=None, objects=None) -> None:
     """
     write_seam_report(group, record)
     write_object_table(group, objects or {})
-    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
     if not in_place:
         # The scratch store and its marker go together, or a rerun would
         # segment into a store that no longer exists.
         shutil.rmtree(stage_path(work_dir, label_name), ignore_errors=True)
         Path(f"{stage_path(work_dir, label_name)}.done").unlink(missing_ok=True)
-    # After the stage: a rerun of a merge killed before here (the stage still
-    # there) must stitch with the halos as the first attempt did; one killed
-    # after the stage is gone takes the finish-only path above, which reads
-    # none.
+    # The tiles' files (sums, halos) go after the stage: a rerun of a merge
+    # killed before here (the stage still there) merges again and must find
+    # them, or it would not fuse the object table and the size filter, nor
+    # stitch with the halos, as the first attempt did. One killed after the
+    # stage is gone takes the finish-only path above, which reads none.
+    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
     shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     print(f"[patchworks] labels written to {group}")
     open(snakemake.output[0], "w").close()  # noqa: F821

@@ -3017,8 +3017,15 @@ def test_merge_keeps_the_halos_until_the_run_is_complete():
     # After the stage-deletion block, so a rerun finds either the halos and
     # the stage, or neither (and takes the finish-only path).
     stage = src.index("stage_path(work_dir, label_name)", finish)
+    parts = (
+        "shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)"
+    )
+    assert src.count(parts) == 1
+    assert stage < src.index(parts)
     assert stage < src.index(cleanup)
-    assert src.index(cleanup) < src.index('print(f"[patchworks] labels written')
+    done = src.index('print(f"[patchworks] labels written')
+    assert src.index(parts) < done
+    assert src.index(cleanup) < done
     # And checked before the merge reads them.
     assert src.index("check_halos(") < src.index(
         "_, n_objects = merge_tile_labels("

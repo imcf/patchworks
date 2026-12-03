@@ -1341,7 +1341,8 @@ def check_halos(halo_dir, label_counts):
             f"{halo_dir}, but {len(missing)} tile(s) with labels have none "
             f"(first: {missing[:5]}). They were removed or never written, and "
             "merging without them would stitch differently from the first "
-            "attempt. Segment again to write them."
+            "attempt. Segment again to write them, or set `stitch: touch` to "
+            "merge without halos."
         )
 
 
