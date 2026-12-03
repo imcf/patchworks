@@ -1870,6 +1870,47 @@ def _to_zarr_level(
         arr.rechunk(sh).store(z, lock=False, compute=True)
 
 
+def _recover_interrupted_reshard(
+    group_path: Union[str, Path], component: str
+) -> None:
+    """Undo what a killed :func:`reshard_level` left beside an array.
+
+    The swap renames `component` to `component__pre_reshard`, then
+    `component__resharding` to `component`. A kill between the two renames
+    leaves no `component` at all, and every later open fails with a
+    `KeyError`. The original is then still whole under the backup name, so
+    it is renamed back. The rewritten copy may well be complete too, but
+    nothing on disk proves it, so it is discarded and the reshard redone.
+    A stale `component__resharding` from a kill during the write is
+    removed as well, so the next attempt starts from an empty directory.
+
+    Parameters
+    ----------
+    group_path : str or Path
+        Path of the local zarr group holding the array.
+    component : str
+        Array name within the group.
+
+    Returns
+    -------
+    None
+    """
+    old = Path(group_path) / component
+    backup = Path(group_path) / f"{component}__pre_reshard"
+    if not old.exists() and backup.exists():
+        logger.warning(
+            "%s/%s is missing after an interrupted reshard; restoring it "
+            "from %s",
+            group_path,
+            component,
+            backup.name,
+        )
+        backup.rename(old)
+    shutil.rmtree(
+        Path(group_path) / f"{component}__resharding", ignore_errors=True
+    )
+
+
 def reshard_level(
     group_path: Union[str, Path],
     component: str = "0",
@@ -1894,6 +1935,10 @@ def reshard_level(
     the merge records how far it got there, and losing that would let a
     re-run merge already-merged ids and collide unrelated objects.
     Existing dimension names are also carried across unchanged.
+
+    A rerun after a kill picks up where it can: a level left only under its
+    backup name by a kill mid-swap is restored first
+    (:func:`_recover_interrupted_reshard`).
 
     Parameters
     ----------
@@ -1931,6 +1976,7 @@ def reshard_level(
         )
         return target
 
+    _recover_interrupted_reshard(group_path, component)
     grp = _open_group(group_path)
     level = grp[component]
     attrs = dict(level.attrs)
@@ -1948,6 +1994,11 @@ def reshard_level(
         inner_chunks=tuple(chunks or level.chunks),
         dimension_names=level.metadata.dimension_names,
     )
+    # The attributes go on the copy *before* the swap: set afterwards, a
+    # kill during the swap or the minutes-long delete of the backup left
+    # level 0 without its merge state, and a rerun took the merged array
+    # for untouched input.
+    _open_group(group_path)[tmp].attrs.update(attrs)
 
     # Swap by renames only, deleting the original last: removing it first
     # left a window in which a crash or a scheduler kill lost the level
@@ -1959,8 +2010,6 @@ def reshard_level(
     new.rename(old)
     shutil.rmtree(backup)
 
-    grp = _open_group(group_path)
-    grp[component].attrs.update(attrs)
     logger.info("resharded %s (%d attr(s) carried over)", target, len(attrs))
     return target
 
