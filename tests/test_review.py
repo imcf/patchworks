@@ -286,3 +286,27 @@ def test_relation_workbook_csv_failure_leaves_no_partial_pair(
     with pytest.raises(RuntimeError):
         rv.relation_workbook("cilia_labels", "cyto_labels", out / "r.xlsx")
     assert _leftovers(out) == []
+
+
+def test_relation_workbook_csv_replace_order(scene, tmp_path, monkeypatch):
+    from patchworks import _review as review
+
+    monkeypatch.setattr(review, "EXCEL_MAX_ROWS", 3)
+    rv = Review(scene)
+    out = tmp_path / "out"
+    out.mkdir()
+    real = review.os.replace
+    calls = []
+
+    def die_on_second(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise RuntimeError("killed between replaces")
+        return real(src, dst)
+
+    monkeypatch.setattr(review.os, "replace", die_on_second)
+    with pytest.raises(RuntimeError):
+        rv.relation_workbook("cilia_labels", "cyto_labels", out / "r.xlsx")
+    # The parent csv went first; the child (last) is still absent, so the
+    # pair does not look complete to the up-to-date check.
+    assert _leftovers(out) == ["r_cyto_labels.csv"]

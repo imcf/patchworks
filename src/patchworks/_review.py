@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Union
@@ -1436,7 +1437,10 @@ class Review:
         Written as two csv files (`<stem>_<name>.csv`) when a sheet would
         exceed Excel's row limit. Each file is written to a temporary sibling
         and moved into place only once complete, so an interrupted write
-        never leaves a truncated file behind.
+        never leaves a truncated file behind. The csv pair is not replaced
+        atomically: a kill between the two replaces can leave a new file
+        beside an old one, both whole (the parent's is replaced first and
+        the up-to-date check then sees the older mtime).
 
         Parameters
         ----------
@@ -1499,15 +1503,20 @@ class Review:
                 path.with_name(f"{path.stem}_{child}.csv"),
                 path.with_name(f"{path.stem}_{parent}.csv"),
             ]
-            # Both temps first, then both replaces: a kill mid-write must not
-            # leave one csv of the pair that looks finished.
+            # Both temps first, then the replaces. The pair is not atomic: a
+            # kill between the two replaces leaves one new file beside an old
+            # one (each whole). The child csv goes last because the up-to-date
+            # check takes the older of the two mtimes, so a half-replaced pair
+            # still reads as stale and is recomputed.
+            tag = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
             temps = [
-                f.with_name(f".{f.stem}.partial{f.suffix}") for f in finals
+                f.with_name(f".{f.stem}.{tag}.partial{f.suffix}")
+                for f in finals
             ]
             try:
                 a.to_csv(temps[0])
                 b.to_csv(temps[1])
-                for tmp, final in zip(temps, finals):
+                for tmp, final in reversed(list(zip(temps, finals))):
                     os.replace(tmp, final)
             finally:
                 for tmp in temps:
@@ -1519,7 +1528,9 @@ class Review:
         # `ExcelWriter(path)` creates the file at once, so a killed job left a
         # truncated workbook newer than its inputs, which the workflow then
         # skipped as up to date forever.
-        tmp = path.with_name(f".{path.stem}.partial{path.suffix}")
+        # The pid and a random tag keep concurrent writers off each other's temp.
+        tag = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        tmp = path.with_name(f".{path.stem}.{tag}.partial{path.suffix}")
         try:
             with pd.ExcelWriter(tmp) as xl:
                 a.to_excel(xl, sheet_name=child[:31])
