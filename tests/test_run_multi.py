@@ -2459,12 +2459,15 @@ def test_merge_without_its_tiles_or_labels_says_what_to_delete(tmp_path):
         _run_merge(tmp_path, finished=False)
 
 
+@pytest.mark.parametrize("parts_kept", [True, False])
 def test_merge_retried_after_an_in_place_merge_skips_the_size_filter(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, parts_kept
 ):
     """Killed after an in-place merge that applied the size filter itself:
     the retry must not filter level 0 again (a full read and rewrite), and
-    still finishes the label image."""
+    still finishes the label image. Either right after the merge, the
+    tiles' sums still there, or once `finish` removed them, which leaves
+    the retry not `fused`."""
     import json
     import logging
     import runpy
@@ -2516,18 +2519,6 @@ def test_merge_retried_after_an_in_place_merge_skips_the_size_filter(
         (run / "seg" / f"{i}.done").write_text(
             json.dumps({"counts": {str(i): n}})
         )
-    # The first attempt: merged in place, filtered with it, then killed.
-    merge_tile_labels(
-        group,
-        write_to=group,
-        input_component="0",
-        output_component="0",
-        label_counts=counts,
-        parts_dir=parts,
-        min_voxels=10,
-        objects_out={},
-        n_workers=1,
-    )
     tiles = run / "tiles.json"
     tiles.write_text(
         json.dumps(
@@ -2542,30 +2533,64 @@ def test_merge_retried_after_an_in_place_merge_skips_the_size_filter(
         )
     )
 
-    def refiltered(*args, **kwargs):
-        raise AssertionError("level 0 was size-filtered again")
-
-    monkeypatch.setattr(volume_filter, "filter_labels_by_size", refiltered)
     snake = SimpleNamespace(
         config={
             "work_dir": str(work),
             "label_name": "cells",
             "level": 0,
             "min_volume": 1.25,  # 10 voxels of 0.125
+            # Level 0 keeps the tiles' chunks: the merge's tile check would
+            # trip on a resharded one before seeing it is merged (PR #50).
+            "chunk_layout": "tiles",
         },
         input=SimpleNamespace(tiles=str(tiles)),
         output=[str(run / "labels.done")],
         log=[str(run / "logs" / "merge.log")],
     )
     scripts = str(_workflow_dir() / "scripts")
-    sys.path.insert(0, scripts)
-    saved = sys.stdout, sys.stderr, list(logging.getLogger().handlers)
-    try:
-        runpy.run_path(f"{scripts}/merge.py", init_globals={"snakemake": snake})
-    finally:
-        sys.path.remove(scripts)
-        sys.stdout, sys.stderr = saved[0], saved[1]
-        logging.getLogger().handlers[:] = saved[2]
+
+    def run_merge():
+        sys.path.insert(0, scripts)
+        saved = sys.stdout, sys.stderr, list(logging.getLogger().handlers)
+        try:
+            runpy.run_path(
+                f"{scripts}/merge.py", init_globals={"snakemake": snake}
+            )
+        finally:
+            sys.path.remove(scripts)
+            sys.stdout, sys.stderr = saved[0], saved[1]
+            logging.getLogger().handlers[:] = saved[2]
+
+    # The first attempt: merged in place, filtered with it, then killed.
+    if parts_kept:  # right after the merge
+        merge_tile_labels(
+            group,
+            write_to=group,
+            input_component="0",
+            output_component="0",
+            label_counts=counts,
+            parts_dir=parts,
+            min_voxels=10,
+            objects_out={},
+            n_workers=1,
+        )
+    else:  # once `finish` removed the tiles' sums, before its marker
+        run_merge()
+        assert not Path(parts).exists()
+        (run / "labels.done").unlink()
+
+    real_filter = volume_filter.filter_labels_by_size
+
+    def no_rewrite(*args, **kwargs):
+        def untouched(self, *a, **k):
+            raise AssertionError("level 0 was size-filtered again")
+
+        with monkeypatch.context() as m:
+            m.setattr(zarr.Array, "__setitem__", untouched)
+            return real_filter(*args, **kwargs)
+
+    monkeypatch.setattr(volume_filter, "filter_labels_by_size", no_rewrite)
+    run_merge()
     assert (run / "labels.done").exists()
     labels = np.asarray(zarr.open_array(f"{group}/0", mode="r"))
     assert sorted(np.unique(labels).tolist()) == [0, 1, 2]

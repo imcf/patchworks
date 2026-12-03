@@ -128,6 +128,67 @@ def max_voxels_for_volume(
     return math.floor(max_volume / voxel_volume(voxel_size))
 
 
+def _filter_params(
+    min_voxels: "int | None", max_voxels: "int | None", relabel: bool
+) -> dict:
+    """The settings a recorded size filter is matched on.
+
+    Parameters
+    ----------
+    min_voxels, max_voxels : int or None
+        The filter's bounds.
+    relabel : bool
+        Whether the survivors were renumbered.
+
+    Returns
+    -------
+    dict
+        `min_voxels`, `max_voxels` (int or None) and `relabel` (bool).
+    """
+    return {
+        "min_voxels": None if min_voxels is None else int(min_voxels),
+        "max_voxels": None if max_voxels is None else int(max_voxels),
+        "relabel": bool(relabel),
+    }
+
+
+def record_size_filter(
+    z: "zarr.Array",
+    min_voxels: "int | None",
+    max_voxels: "int | None",
+    relabel: bool,
+    n_kept: int,
+    n_removed: "int | None",
+) -> None:
+    """Record on a label array that it is size-filtered, and how.
+
+    :func:`filter_labels_by_size` calls it when done; a merge that applied
+    the same filter itself (from the tiles' sums) calls it too, so a later
+    :func:`filter_labels_by_size` with these settings returns at once
+    instead of rewriting the array.
+
+    Parameters
+    ----------
+    z : zarr.Array
+        The label array, open for writing.
+    min_voxels, max_voxels : int or None
+        The bounds applied.
+    relabel : bool
+        Whether the survivors were renumbered `1..N`.
+    n_kept : int
+        Objects left.
+    n_removed : int or None
+        Objects dropped; `None` when not known (read back as 0).
+    """
+    # Result first, state last: "done" is only ever seen with its result.
+    z.attrs[_FILTER_RESULT] = {
+        **_filter_params(min_voxels, max_voxels, relabel),
+        "n_kept": int(n_kept),
+        "n_removed": None if n_removed is None else int(n_removed),
+    }
+    z.attrs[_FILTER_STATE] = "done"
+
+
 def filter_labels_by_size(
     store_path: str,
     component: str,
@@ -204,11 +265,7 @@ def filter_labels_by_size(
 
     root = zarr.open_group(store_path, mode="r+")
     z = root[component]
-    params = {
-        "min_voxels": None if min_voxels is None else int(min_voxels),
-        "max_voxels": None if max_voxels is None else int(max_voxels),
-        "relabel": bool(relabel),
-    }
+    params = _filter_params(min_voxels, max_voxels, relabel)
     state = z.attrs.get(_FILTER_STATE)
     if state == "running":
         raise RuntimeError(
@@ -228,7 +285,7 @@ def filter_labels_by_size(
             component,
             done["n_kept"],
         )
-        return int(done["n_kept"]), int(done["n_removed"])
+        return int(done["n_kept"]), int(done.get("n_removed") or 0)
     # Other bounds than a finished filter's: its output is consistent, so
     # filtering it again is safe and runs.
     # Whole shards: threads writing chunks of one shard lose each other's
@@ -325,13 +382,7 @@ def filter_labels_by_size(
                 len(occupied),
             ):
                 pass
-    # Result first, state last: "done" is only ever seen with its result.
-    z.attrs[_FILTER_RESULT] = {
-        **params,
-        "n_kept": n_kept,
-        "n_removed": n_removed,
-    }
-    z.attrs[_FILTER_STATE] = "done"
+    record_size_filter(z, min_voxels, max_voxels, relabel, n_kept, n_removed)
 
     bounds = "-".join(
         str(v) if v is not None else "" for v in (min_voxels, max_voxels)
