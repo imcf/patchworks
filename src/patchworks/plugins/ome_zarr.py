@@ -1870,33 +1870,45 @@ def _to_zarr_level(
         arr.rechunk(sh).store(z, lock=False, compute=True)
 
 
-def _recover_interrupted_reshard(
-    group_path: Union[str, Path], component: str
-) -> None:
+def recover_interrupted_reshard(
+    group_path: Union[str, Path], component: str = "0"
+) -> bool:
     """Undo what a killed :func:`reshard_level` left beside an array.
 
     The swap renames `component` to `component__pre_reshard`, then
     `component__resharding` to `component`. A kill between the two renames
     leaves no `component` at all, and every later open fails with a
-    `KeyError`. The original is then still whole under the backup name, so
-    it is renamed back. The rewritten copy may well be complete too, but
-    nothing on disk proves it, so it is discarded and the reshard redone.
-    A stale `component__resharding` from a kill during the write is
-    removed as well, so the next attempt starts from an empty directory.
+    `KeyError` -- including a rerun of the merge, which opens level 0 long
+    before it would reshard it. The original is then still whole under the
+    backup name, so it is renamed back. The rewritten copy may well be
+    complete too, but nothing on disk proves it, so it is discarded and the
+    reshard redone. A stale `component__resharding` from a kill during the
+    write is removed as well, so the next attempt starts from an empty
+    directory.
+
+    Call it before opening an array that may have been resharded. With
+    nothing to recover it changes nothing, so calling it twice, or on a
+    group that does not exist, is harmless. Nothing else may be writing the
+    array meanwhile.
 
     Parameters
     ----------
     group_path : str or Path
-        Path of the local zarr group holding the array.
-    component : str
-        Array name within the group.
+        Path of the zarr group holding the array. A remote store is left
+        alone: :func:`reshard_level` never swaps one.
+    component : str, optional
+        Array name within the group (default `"0"`).
 
     Returns
     -------
-    None
+    bool
+        Whether the array was restored from its backup.
     """
+    if is_remote(group_path):
+        return False
     old = Path(group_path) / component
     backup = Path(group_path) / f"{component}__pre_reshard"
+    restored = False
     if not old.exists() and backup.exists():
         logger.warning(
             "%s/%s is missing after an interrupted reshard; restoring it "
@@ -1906,9 +1918,11 @@ def _recover_interrupted_reshard(
             backup.name,
         )
         backup.rename(old)
+        restored = True
     shutil.rmtree(
         Path(group_path) / f"{component}__resharding", ignore_errors=True
     )
+    return restored
 
 
 def reshard_level(
@@ -1938,7 +1952,7 @@ def reshard_level(
 
     A rerun after a kill picks up where it can: a level left only under its
     backup name by a kill mid-swap is restored first
-    (:func:`_recover_interrupted_reshard`).
+    (:func:`recover_interrupted_reshard`).
 
     Parameters
     ----------
@@ -1976,7 +1990,7 @@ def reshard_level(
         )
         return target
 
-    _recover_interrupted_reshard(group_path, component)
+    recover_interrupted_reshard(group_path, component)
     grp = _open_group(group_path)
     level = grp[component]
     attrs = dict(level.attrs)

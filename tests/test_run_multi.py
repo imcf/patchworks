@@ -911,6 +911,72 @@ def test_reshard_script_skips_already_sharded_arrays():
     assert "patchworks_merge_state" in src
 
 
+def test_merge_recovers_an_interrupted_reshard_first():
+    """A rerun merge must put back a level a killed reshard left aside.
+
+    Killed between the two renames of the swap, `reshard_level` leaves
+    `labels/<name>/0` only as `0__pre_reshard`. The merge opens that level
+    (`_finished`, the in-place target, `merge_tile_labels`) long before it
+    would reshard it, so the recovery has to come before all of those.
+    """
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    recover = src.index('recover_interrupted_reshard(label_group, "0")')
+    in_place = src.index(
+        "recover_interrupted_reshard(target_path, target_component)"
+    )
+    for opener in (
+        "if not in_place and not Path(target_path).exists():",
+        "zarr.open_group(target_path",
+        "merge_tile_labels(\n",
+        'zarr.open_array(f"{label_group}/0"',
+    ):
+        assert recover < src.index(opener), opener
+        assert in_place < src.index(opener), opener
+
+
+def test_reshard_script_restores_a_level_left_under_backup(tmp_path):
+    """A level an interrupted reshard left as `<n>__pre_reshard` comes back.
+
+    `_levels` lists only numeric names, so without this the script would
+    skip that level and report the store as done.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the store.
+    """
+    import importlib.util
+
+    import numpy as np
+    import zarr
+
+    spec = importlib.util.spec_from_file_location(
+        "reshard_store", _workflow_dir() / "scripts" / "reshard_store.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    group = tmp_path / "labels" / "cells"
+    data = np.arange(2 * 8 * 8, dtype="uint32").reshape(2, 8, 8)
+    grp = zarr.open_group(str(group), mode="w", zarr_format=3)
+    grp.create_array("1", data=data[:, ::2, ::2], chunks=(1, 4, 4))
+    grp.create_array("0__pre_reshard", data=data, chunks=(1, 4, 4))
+    (group / "0__resharding").mkdir()
+    assert module._levels(group) == ["1"]
+
+    assert module._recover(group, dry_run=True) == ["0"]
+    assert not (group / "0").exists()
+
+    assert module._recover(group) == ["0"]
+    assert module._levels(group) == ["0", "1"]
+    restored = zarr.open_array(str(group / "0"), mode="r")
+    np.testing.assert_array_equal(restored[:], data)
+    assert not (group / "0__pre_reshard").exists()
+    assert not (group / "0__resharding").exists()
+    # Nothing left to do: a second pass changes nothing.
+    assert module._recover(group) == []
+
+
 def test_iso_tool_is_not_a_conda_dependency():
     """Declaring xorriso broke `pixi install` for every environment.
 

@@ -121,6 +121,49 @@ def _levels(group_path):
     )
 
 
+def _recover(group_path, dry_run=False):
+    """Restore the levels an interrupted earlier reshard left under backup.
+
+    A run killed between the two renames of a swap leaves a level only as
+    `<n>__pre_reshard`, which :func:`_levels` does not list: that level
+    would be skipped, or the store read without it.
+
+    Parameters
+    ----------
+    group_path : str or Path
+        An image or label group directory.
+    dry_run : bool, optional
+        Only report what would be restored.
+
+    Returns
+    -------
+    list of str
+        The levels restored (or, with *dry_run*, that would be).
+    """
+    from patchworks.plugins.ome_zarr import recover_interrupted_reshard
+
+    suffix = "__pre_reshard"
+    found = sorted(
+        p.name[: -len(suffix)]
+        for p in Path(group_path).iterdir()
+        if p.name.endswith(suffix)
+    )
+    restored = []
+    for lvl in found:
+        if dry_run:
+            if not (Path(group_path) / lvl).exists():
+                restored.append(lvl)
+        elif recover_interrupted_reshard(group_path, lvl):
+            restored.append(lvl)
+    for lvl in restored:
+        print(
+            f"{'would restore' if dry_run else 'restored'} "
+            f"{Path(group_path) / lvl} from an interrupted reshard",
+            flush=True,
+        )
+    return restored
+
+
 def _axes(group_path, ndim):
     """The axes of a group's arrays, from its multiscales metadata.
 
@@ -195,6 +238,16 @@ def main():
             f"{store} is a zarr v{fmt} store (NGFF 0.4), which has no "
             "sharding codec. Nothing to do -- sharding needs zarr v3."
         )
+
+    # Before listing levels: one an earlier run left only under its backup
+    # name would otherwise be missed.
+    groups = [store]
+    if (store / "labels").exists():
+        groups += [
+            g for g in sorted((store / "labels").iterdir()) if g.is_dir()
+        ]
+    for group in groups:
+        _recover(group, dry_run=args.dry_run)
 
     targets = []
     if not args.labels_only:
