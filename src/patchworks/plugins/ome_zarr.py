@@ -4097,7 +4097,9 @@ def write_labels(
         Show a per-level dask progress bar (default `True`).
     overwrite : bool, optional
         Replace an existing label image of the same *name* (default
-        `False`).
+        `False`). The old one is deleted before *labels* is computed, so
+        *labels* must not read from `labels/<name>` itself (a lazy array
+        built on it): the source would be gone before it is read.
     n_objects : int or None, optional
         Exact non-background object count, if known — forwarded to
         :func:`register_labels`; see its docstring for what this enables.

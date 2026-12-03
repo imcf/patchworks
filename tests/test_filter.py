@@ -104,3 +104,45 @@ def test_one_hump_is_said_and_length_separates_rods_from_specks(tmp_path):
         store, "cilia_labels", min_length=1.0, out="cilia_rods"
     )
     assert (kept, dropped) == (2, 30)
+
+
+def test_filter_refuses_to_overwrite_its_own_source(tmp_path):
+    import pytest
+    import zarr
+
+    store, cil = _scene(tmp_path / "s.zarr")
+    before = read_columns(f"{store}/labels/cilia_labels")
+    with pytest.raises(ValueError, match="another name"):
+        filter_labels(store, "cilia_labels", min_volume=0.5, out="cilia_labels")
+    # Refused before anything was written: data and table are as they were.
+    old = np.asarray(zarr.open_group(f"{store}/labels/cilia_labels")["0"])
+    assert np.array_equal(old, cil)
+    after = read_columns(f"{store}/labels/cilia_labels")
+    assert after.keys() == before.keys()
+    for key in before:
+        assert np.array_equal(after[key], before[key])
+
+
+def test_cli_filter_same_out_exits_nonzero_and_keeps_the_source(
+    tmp_path, capsys
+):
+    import zarr
+
+    from patchworks.cli import main
+
+    store, cil = _scene(tmp_path / "s.zarr")
+    code = main(
+        [
+            "filter",
+            str(store),
+            "cilia_labels",
+            "--min-volume",
+            "0.5",
+            "--out",
+            "cilia_labels",
+        ]
+    )
+    assert code != 0
+    assert "Give another --out" in capsys.readouterr().out
+    old = np.asarray(zarr.open_group(f"{store}/labels/cilia_labels")["0"])
+    assert np.array_equal(old, cil)
