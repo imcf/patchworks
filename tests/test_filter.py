@@ -104,3 +104,18 @@ def test_one_hump_is_said_and_length_separates_rods_from_specks(tmp_path):
         store, "cilia_labels", min_length=1.0, out="cilia_rods"
     )
     assert (kept, dropped) == (2, 30)
+
+
+def test_cli_filter_by_volume_and_by_length(tmp_path, capsys):
+    """`patchworks filter` reaches `filter_labels` with each cut: the parser
+    once lacked `--min-length`, so every call raised an AttributeError."""
+    from patchworks.cli import main
+
+    store, _ = _scene(tmp_path / "s.zarr")
+    argv = ["filter", str(store), "cilia_labels"]
+    assert main([*argv, "--min-volume", "0.5", "--out", "by_volume"]) == 0
+    assert "2 objects kept, 30 dropped" in capsys.readouterr().out
+    assert main([*argv, "--min-length", "1", "--out", "by_length"]) == 0
+    # The 3x3x3 cilia are 1.5 µm across; the one-voxel specks are not.
+    assert "objects kept" in capsys.readouterr().out
+    assert read_columns(f"{store}/labels/by_length")["label"].size < 32

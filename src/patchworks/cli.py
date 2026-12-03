@@ -1064,6 +1064,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-volume", type=float, help="µm³ (voxels if uncalibrated)"
     )
     p.add_argument(
+        "--min-length",
+        type=float,
+        help="µm along the object's main axis (voxels if uncalibrated)",
+    )
+    p.add_argument(
         "--out", help="new label image's name (default NAME_filtered)"
     )
     p.set_defaults(func=_cmd_filter)
