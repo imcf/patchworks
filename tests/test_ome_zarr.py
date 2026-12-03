@@ -455,6 +455,38 @@ def test_reshard_level_keeps_attributes(tmp_path):
     assert attrs["patchworks_n_objects"] == 4242
 
 
+@pytest.mark.parametrize(
+    "names",
+    [("z", "y", "x"), ("round", None, "column"), None],
+    ids=["ome-axes", "custom-axes", "unnamed"],
+)
+def test_reshard_level_preserves_dimension_names(tmp_path, names):
+    """Keep the original dimension names, including absent names.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for a local Zarr v3 group.
+    names : tuple of (str or None) or None
+        Exact names to round-trip; None means the array has no names.
+    """
+    out = tmp_path / "s.zarr"
+    group = zarr.open_group(out, mode="w", zarr_format=3)
+    data = np.arange(3 * 5 * 7, dtype="uint32").reshape(3, 5, 7)
+    create_kwargs = {} if names is None else {"dimension_names": names}
+    before = group.create_array(
+        "0", data=data, chunks=(1, 2, 2), **create_kwargs
+    )
+    assert before.metadata.dimension_names == names
+
+    reshard_level(out, shard=(2, 4, 4), progress=False)
+
+    after = zarr.open_array(out / "0", mode="r")
+    assert after.shards == (2, 4, 4)
+    np.testing.assert_array_equal(after[:], data)
+    assert after.metadata.dimension_names == names
+
+
 def test_reshard_level_false_is_a_noop(tmp_path):
     """`shard=False` must not touch the array -- it is the default config."""
     a = np.arange(2 * 32 * 32, dtype="uint32").reshape(2, 32, 32)
