@@ -26,6 +26,7 @@ import datetime as _dt
 import json
 import logging
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Union
@@ -1433,7 +1434,9 @@ class Review:
         Sheet *child*: each object, its parent, overlap and review status.
         Sheet *parent*: each parent object and how many children it holds.
         Written as two csv files (`<stem>_<name>.csv`) when a sheet would
-        exceed Excel's row limit.
+        exceed Excel's row limit. Each file is written to a temporary sibling
+        and moved into place only once complete, so an interrupted write
+        never leaves a truncated file behind.
 
         Parameters
         ----------
@@ -1492,14 +1495,38 @@ class Review:
                 child,
                 parent,
             )
-            a.to_csv(path.with_name(f"{path.stem}_{child}.csv"))
-            b.to_csv(path.with_name(f"{path.stem}_{parent}.csv"))
-            return path.with_name(f"{path.stem}_{child}.csv")
+            finals = [
+                path.with_name(f"{path.stem}_{child}.csv"),
+                path.with_name(f"{path.stem}_{parent}.csv"),
+            ]
+            # Both temps first, then both replaces: a kill mid-write must not
+            # leave one csv of the pair that looks finished.
+            temps = [
+                f.with_name(f".{f.stem}.partial{f.suffix}") for f in finals
+            ]
+            try:
+                a.to_csv(temps[0])
+                b.to_csv(temps[1])
+                for tmp, final in zip(temps, finals):
+                    os.replace(tmp, final)
+            finally:
+                for tmp in temps:
+                    tmp.unlink(missing_ok=True)
+            return finals[0]
         import pandas as pd
 
-        with pd.ExcelWriter(path) as xl:
-            a.to_excel(xl, sheet_name=child[:31])
-            b.to_excel(xl, sheet_name=parent[:31])
+        # Write beside the target and move it into place once closed:
+        # `ExcelWriter(path)` creates the file at once, so a killed job left a
+        # truncated workbook newer than its inputs, which the workflow then
+        # skipped as up to date forever.
+        tmp = path.with_name(f".{path.stem}.partial{path.suffix}")
+        try:
+            with pd.ExcelWriter(tmp) as xl:
+                a.to_excel(xl, sheet_name=child[:31])
+                b.to_excel(xl, sheet_name=parent[:31])
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
         return path
 
     def write_reviewed_labels(
