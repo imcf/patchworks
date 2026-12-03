@@ -2375,9 +2375,10 @@ def test_the_snakefile_validates_in_the_main_process_only():
     assert "    validate_config(config)" in snakefile
 
 
-def _run_merge(tmp_path, *, finished: bool):
+def _run_merge(tmp_path, *, finished: bool, trash: bool = False):
     """merge.py run as Snakemake would, after an earlier attempt removed its
-    stage store: with the labels registered (finished) or not."""
+    stage store: with the labels registered (finished) or not, and with
+    *trash* the half-deleted store that attempt was stopped deleting."""
     import json
     import runpy
     import sys
@@ -2421,6 +2422,8 @@ def _run_merge(tmp_path, *, finished: bool):
         )
     )
     (run / "seg" / "0.done").write_text(json.dumps({"counts": {"0": 2}}))
+    if trash:
+        (run / "stage.zarr.deleting" / "staged" / "c").mkdir(parents=True)
     out = run / "labels.done"
     snake = SimpleNamespace(
         config={"work_dir": str(work), "label_name": "cells", "level": 0},
@@ -2452,6 +2455,31 @@ def test_merge_finishes_what_an_earlier_attempt_left(tmp_path):
     out, run = _run_merge(tmp_path, finished=True)
     assert out.exists()
     assert (run / "seams.json").exists()
+
+
+def test_merge_stopped_deleting_its_stage_finishes_and_clears_it(tmp_path):
+    """Killed while deleting the stage store: the store was renamed away
+    first, so the rerun finishes the finished labels (never merges them
+    again from a half-deleted store) and deletes the leftover."""
+    out, run = _run_merge(tmp_path, finished=True, trash=True)
+    assert out.exists()
+    assert not (run / "stage.zarr.deleting").exists()
+    assert not (run / "stage.zarr").exists()
+
+
+def test_merge_removes_its_stage_whole():
+    """The stage store goes in one rename (`remove_stage`), never by a
+    long `rmtree` a kill can stop half-way: a half-deleted `stage.zarr`
+    would make the rerun delete the finished labels and merge again from
+    it, its lost chunks read as 0. The leftover is cleared before the rerun
+    decides from whether the store exists."""
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    finish = src.split("def finish(")[1].split("\ndef ")[0]
+    finish = finish.split("\n# ")[0]
+    assert "remove_stage(stage_path(work_dir, label_name))" in finish
+    assert "shutil.rmtree(stage_path(" not in src
+    cleared = src.index("stage_trash_path(stage_path(")
+    assert cleared < src.index("if not in_place and not Path(target_path)")
 
 
 def test_merge_without_its_tiles_or_labels_says_what_to_delete(tmp_path):

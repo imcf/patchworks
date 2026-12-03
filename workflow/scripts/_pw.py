@@ -1301,6 +1301,53 @@ def halo_path(work_dir, label_name):
     return str(Path(work_dir) / label_name / "halo")
 
 
+def stage_trash_path(stage):
+    """Where a stage store goes while it is being deleted.
+
+    Beside it, in the same folder, so moving it there is one atomic rename.
+
+    Parameters
+    ----------
+    stage : str or Path
+        The stage store (`stage_path`).
+
+    Returns
+    -------
+    str
+        `<stage>.deleting`.
+    """
+    return f"{stage}.deleting"
+
+
+def remove_stage(stage):
+    """Delete a stage store and its marker, so a rerun never sees half of it.
+
+    Deleting the store takes minutes on a parallel filesystem. Stopped
+    part-way, it would leave a store that still exists but lost chunks,
+    which read as 0: a rerun would merge it again over finished labels,
+    whole tiles missing. So the marker goes first, then the store is
+    renamed (atomic) out of the way and only then deleted: whenever this is
+    stopped, the stage store is either whole or gone. The merge deletes a
+    leftover trash folder when it starts.
+
+    Parameters
+    ----------
+    stage : str or Path
+        The stage store (`stage_path`).
+    """
+    import shutil
+
+    # The marker goes with the store, or a rerun would segment into a store
+    # that no longer exists.
+    Path(f"{stage}.done").unlink(missing_ok=True)
+    trash = stage_trash_path(stage)
+    if os.path.exists(stage):
+        # An earlier removal's leftovers, or the rename would fail.
+        shutil.rmtree(trash, ignore_errors=True)
+        os.rename(stage, trash)
+    shutil.rmtree(trash, ignore_errors=True)
+
+
 def segment_progress_path(target_path, batch):
     """Per-tile checkpoint of one segment batch, kept *inside* the target.
 
