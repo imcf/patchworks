@@ -2185,6 +2185,15 @@ def main() -> None:
     failed = [name for name, st in status if st != "ok"]
     for name, st in status:
         print(f"[run_multi] {name}: {st}", flush=True)
+    # The merges registered their labels into one store at the same time,
+    # and two finishing together can lose a name from the `labels` list.
+    # Rebuilt here, before the exit of a failed run, so the names of the
+    # merges that did succeed are kept.
+    if not args.dry_run and Path(image_store).exists():
+        from patchworks.plugins.ome_zarr import rebuild_labels_list
+
+        rebuild_labels_list(image_store)
+
     if failed:
         print(
             f"[run_multi] ERROR: {len(failed)} config(s) failed: "
@@ -2210,13 +2219,6 @@ def main() -> None:
                 file=sys.stderr,
             )
         sys.exit(1)
-
-    # The merges registered their labels into one store at the same time,
-    # and two finishing together can lose a name from the `labels` list.
-    if not args.dry_run and Path(image_store).exists():
-        from patchworks.plugins.ome_zarr import rebuild_labels_list
-
-        rebuild_labels_list(image_store)
 
     relations = multi_cfg.get("relations", [])
     relate = _relate_settings(multi_cfg, args)

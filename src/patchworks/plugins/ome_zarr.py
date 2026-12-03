@@ -3984,6 +3984,12 @@ def register_labels(
     `labels/.zattrs`, and inherits the parent image's pixel calibration
     (unless *pixel_size* is given).
 
+    The list is rebuilt from the label images on disk, which narrows but
+    does not close the race of several registrations into one store at
+    once (one can still drop another's name until the next rebuild); a
+    driver running them concurrently calls :func:`rebuild_labels_list` at
+    the end.
+
     Parameters
     ----------
     image_store : str or Path
@@ -4083,7 +4089,10 @@ def register_labels(
         # Self-healing: another merge registering into this store at the same
         # time may have written its list between our read and write (a lost
         # update). Rebuilding from the label images on disk means whichever
-        # writer finishes last names everyone already written.
+        # writer finishes last names everyone already written. This narrows
+        # the race but does not close it (A reads, B writes, A writes can
+        # still drop B until the next rebuild), which is why run_multi
+        # rebuilds the list once more when all its merges are over.
         _, registered = _reconcile_labels_list(labels_grp)
         if name not in registered:
             registered.append(name)
