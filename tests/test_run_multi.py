@@ -3016,7 +3016,7 @@ def test_merge_keeps_the_halos_until_the_run_is_complete():
     )
     # After the stage-deletion block, so a rerun finds either the halos and
     # the stage, or neither (and takes the finish-only path).
-    stage = src.index('Path(f"{stage_path(work_dir, label_name)}.done")')
+    stage = src.index("stage_path(work_dir, label_name)", finish)
     assert stage < src.index(cleanup)
     assert src.index(cleanup) < src.index('print(f"[patchworks] labels written')
     # And checked before the merge reads them.
