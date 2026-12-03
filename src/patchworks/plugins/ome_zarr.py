@@ -1081,6 +1081,7 @@ def _create_level_array(
     shape: tuple[int, ...],
     chunks: tuple[int, ...],
     dtype,
+    dimension_names: tuple[str | None, ...] | None = None,
 ) -> "zarr.Array":
     """Create (replacing any existing) a pyramid level array in *group*.
 
@@ -1096,6 +1097,8 @@ def _create_level_array(
         Its chunks.
     dtype : dtype-like
         Its dtype.
+    dimension_names : tuple of (str or None) or None, optional
+        Names for the array's dimensions; default none.
 
     Returns
     -------
@@ -1105,7 +1108,12 @@ def _create_level_array(
         del group[name]
     kwargs = zarr_compressor_kwargs(_group_zarr_format(group))
     return group.create_array(
-        name, shape=shape, chunks=chunks, dtype=dtype, **kwargs
+        name,
+        shape=shape,
+        chunks=chunks,
+        dtype=dtype,
+        dimension_names=dimension_names,
+        **kwargs,
     )
 
 
@@ -1755,6 +1763,7 @@ def _to_zarr_level(
     progress: bool = True,
     source_nbytes: int = 0,
     inner_chunks: Union[tuple[int, ...], None] = None,
+    dimension_names: tuple[str | None, ...] | None = None,
 ) -> None:
     """Write one array to `group_path/component`, optionally sharded.
 
@@ -1784,6 +1793,9 @@ def _to_zarr_level(
         The chunks to store, when not *arr*'s blocks. Sharded, *arr* is
         then cut straight into shards: blocks as small as a viewer's chunks
         (one plane of 512 x 512) would make millions of tasks.
+    dimension_names : tuple of (str or None) or None, optional
+        Names for the new array's dimensions, e.g. the original's when
+        resharding; default none.
 
     Returns
     -------
@@ -1812,6 +1824,7 @@ def _to_zarr_level(
             arr.shape,
             arr.chunksize,
             arr.dtype,
+            dimension_names=dimension_names,
         )
         if slabs:
             _store_in_slabs(
@@ -1830,6 +1843,7 @@ def _to_zarr_level(
         chunks=inner,
         shards=sh,
         dtype=arr.dtype,
+        dimension_names=dimension_names,
         **zarr_compressor_kwargs(fmt),
     )
     # The rechunk to shards is bounded by the job's CPUs, not the machine's.
@@ -1879,6 +1893,7 @@ def reshard_level(
     Array attributes are carried across. That matters for a label level 0:
     the merge records how far it got there, and losing that would let a
     re-run merge already-merged ids and collide unrelated objects.
+    Existing dimension names are also carried across unchanged.
 
     Parameters
     ----------
@@ -1917,7 +1932,8 @@ def reshard_level(
         return target
 
     grp = _open_group(group_path)
-    attrs = dict(grp[component].attrs)
+    level = grp[component]
+    attrs = dict(level.attrs)
 
     # Written beside the original, then swapped: rewriting in place would
     # mean reading an array that is being overwritten underneath.
@@ -1929,7 +1945,8 @@ def reshard_level(
         tmp,
         shard,
         progress,
-        inner_chunks=tuple(chunks or grp[component].chunks),
+        inner_chunks=tuple(chunks or level.chunks),
+        dimension_names=level.metadata.dimension_names,
     )
 
     # Swap by renames only, deleting the original last: removing it first
