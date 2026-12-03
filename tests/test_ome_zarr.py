@@ -400,6 +400,29 @@ def test_sharding(tmp_path):
     )
 
 
+def test_unsharded_level_keeps_dimension_names(tmp_path):
+    """Writing without shards must still preserve the supplied names.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for a local Zarr v3 group.
+    """
+    from patchworks.plugins.ome_zarr import _to_zarr_level
+
+    out = tmp_path / "s.zarr"
+    zarr.open_group(out, mode="w", zarr_format=3)
+    data = da.zeros((2, 4, 4), chunks=(1, 2, 2), dtype="uint16")
+    names = ("round", None, "column")
+    _to_zarr_level(
+        data, str(out), "0", shard=False, progress=False, dimension_names=names
+    )
+
+    level = zarr.open_array(out / "0", mode="r")
+    assert level.shards is None
+    assert level.metadata.dimension_names == names
+
+
 def _n_files(path):
     return sum(1 for p in path.rglob("*") if p.is_file())
 

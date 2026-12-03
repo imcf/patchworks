@@ -1081,6 +1081,7 @@ def _create_level_array(
     shape: tuple[int, ...],
     chunks: tuple[int, ...],
     dtype,
+    dimension_names: tuple[str | None, ...] | None = None,
 ) -> "zarr.Array":
     """Create (replacing any existing) a pyramid level array in *group*.
 
@@ -1096,6 +1097,8 @@ def _create_level_array(
         Its chunks.
     dtype : dtype-like
         Its dtype.
+    dimension_names : tuple of (str or None) or None, optional
+        Names for the array's dimensions; default none.
 
     Returns
     -------
@@ -1105,7 +1108,12 @@ def _create_level_array(
         del group[name]
     kwargs = zarr_compressor_kwargs(_group_zarr_format(group))
     return group.create_array(
-        name, shape=shape, chunks=chunks, dtype=dtype, **kwargs
+        name,
+        shape=shape,
+        chunks=chunks,
+        dtype=dtype,
+        dimension_names=dimension_names,
+        **kwargs,
     )
 
 
@@ -1786,7 +1794,8 @@ def _to_zarr_level(
         then cut straight into shards: blocks as small as a viewer's chunks
         (one plane of 512 x 512) would make millions of tasks.
     dimension_names : tuple of (str or None) or None, optional
-        Existing dimension names to preserve when writing a sharded level.
+        Names for the new array's dimensions, e.g. the original's when
+        resharding; default none.
 
     Returns
     -------
@@ -1815,6 +1824,7 @@ def _to_zarr_level(
             arr.shape,
             arr.chunksize,
             arr.dtype,
+            dimension_names=dimension_names,
         )
         if slabs:
             _store_in_slabs(
