@@ -1325,10 +1325,14 @@ def remove_stage(stage):
     Deleting the store takes minutes on a parallel filesystem. Stopped
     part-way, it would leave a store that still exists but lost chunks,
     which read as 0: a rerun would merge it again over finished labels,
-    whole tiles missing. So the marker goes first, then the store is
-    renamed (atomic) out of the way and only then deleted: whenever this is
-    stopped, the stage store is either whole or gone. The merge deletes a
-    leftover trash folder when it starts.
+    whole tiles missing. So the store is first renamed (atomic) out of the
+    way, then its marker goes, and only then is it deleted: whenever this is
+    stopped, the stage store is either whole with its marker, or gone. Gone
+    with the marker still there, the rerun finds the labels finished and
+    finishes (`finish()` calls this again). The other order would leave,
+    for a moment, a whole store without its marker, which Snakemake could
+    take for an unprepared run. The merge deletes a leftover trash folder
+    when it starts.
 
     Parameters
     ----------
@@ -1337,14 +1341,14 @@ def remove_stage(stage):
     """
     import shutil
 
-    # The marker goes with the store, or a rerun would segment into a store
-    # that no longer exists.
-    Path(f"{stage}.done").unlink(missing_ok=True)
     trash = stage_trash_path(stage)
     if os.path.exists(stage):
         # An earlier removal's leftovers, or the rename would fail.
         shutil.rmtree(trash, ignore_errors=True)
         os.rename(stage, trash)
+    # The marker goes with the store, or a rerun would segment into a store
+    # that no longer exists.
+    Path(f"{stage}.done").unlink(missing_ok=True)
     shutil.rmtree(trash, ignore_errors=True)
 
 

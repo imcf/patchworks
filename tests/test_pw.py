@@ -921,3 +921,33 @@ def test_remove_stage_replaces_an_earlier_removals_trash(tmp_path):
 
     assert not stage.exists()
     assert not trash.exists()
+
+
+def test_remove_stage_stopped_before_its_marker_goes(tmp_path, monkeypatch):
+    """Killed between the rename and the marker's removal: no stage store,
+    and the marker still there, never a whole store without its marker,
+    which Snakemake could take for an unprepared run. Called again (the
+    rerun's finish-only path), it removes the rest."""
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    marker = tmp_path / "stage.zarr.done"
+    real_unlink = Path.unlink
+
+    def killed(self, *args, **kwargs):
+        if self == marker:
+            raise KeyboardInterrupt("killed")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", killed)
+    try:
+        remove_stage(stage)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert not stage.exists()
+    assert marker.exists()
+    remove_stage(stage)
+    assert not marker.exists()
+    assert not Path(stage_trash_path(stage)).exists()
