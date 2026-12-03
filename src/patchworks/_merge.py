@@ -23,6 +23,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product as _iproduct
@@ -1110,6 +1111,87 @@ def _remove_scratch(cleanup_path: str | None) -> None:
     logger.info("Removed scratch store %s", cleanup_path)
 
 
+_LUT_PREFIX = "_pws_lut_"
+# A merge keeps its LUT directory for hours at most; a day-old one was left by
+# a killed run (SLURM time limit, OOM), not by a merge still running.
+_LUT_STALE_SECONDS = 24 * 3600
+
+
+def _store_free_scratch_parent(path: str) -> str:
+    """The directory to put scratch files in when they cannot go in `/tmp`.
+
+    Walks up from *path* to the directory that holds the outermost `*.zarr`
+    on it, so scratch never lands inside an OME-Zarr store (where it ends up
+    in zip and ISO exports and makes zarr warn on every group listing).
+
+    Parameters
+    ----------
+    path : str
+        The output array's path, normally `image.zarr/labels/<name>/0`.
+
+    Returns
+    -------
+    str
+        The first ancestor of *path* that is not inside a `.zarr` directory,
+        or the directory holding *path* when it is in none.
+    """
+    parent = os.path.dirname(os.path.abspath(path))
+    probe = parent
+    while True:
+        up = os.path.dirname(probe)
+        if probe.endswith(".zarr"):
+            parent = up
+        if up == probe:
+            return parent
+        probe = up
+
+
+def _clean_stale_lut_dirs(
+    directory: str, max_age: float = _LUT_STALE_SECONDS
+) -> list[str]:
+    """Delete `_pws_lut_*` directories that a killed merge left behind.
+
+    Only directories with that prefix and not modified for *max_age* seconds
+    go, so a merge still running (several labels of one `run_multi` can share
+    a parent) keeps its own. Errors are ignored: this is housekeeping.
+
+    Parameters
+    ----------
+    directory : str
+        The directory to look in. Not searched recursively.
+    max_age : float
+        The age in seconds, by modification time, from which a directory
+        counts as stale.
+
+    Returns
+    -------
+    list of str
+        The paths removed.
+    """
+    removed: list[str] = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return removed
+    now = time.time()
+    for name in names:
+        if not name.startswith(_LUT_PREFIX):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if (
+                not os.path.isdir(path)
+                or now - os.stat(path).st_mtime < max_age
+            ):
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+        logger.info("Removed stale LUT scratch %s", path)
+    return removed
+
+
 def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
     """Create a temp directory with room for the merge LUT.
 
@@ -1117,15 +1199,19 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
     scratch) is preferred: it is local and fast to memory-map. On HPC nodes
     it is also often small or RAM-backed, and a LUT runs to hundreds of MB,
     so when it cannot hold the LUT with some headroom the directory is
-    created next to *fallback* instead.
+    created next to the store holding *fallback* instead, never inside it:
+    a killed run (SIGKILL) skips the cleanup, and a LUT left in an OME-Zarr
+    store ends up in its exports. Stale `_pws_lut_*` directories from earlier
+    killed runs are removed from there, and from inside the store where older
+    versions put them.
 
     Parameters
     ----------
     lut_nbytes : int
         The LUT's size.
     fallback : str
-        The output store, next to which the directory goes when the temp dir
-        is short of space.
+        The output array's path, next to whose `.zarr` store the directory
+        goes when the temp dir is short of space.
 
     Returns
     -------
@@ -1137,16 +1223,20 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
         roomy = shutil.disk_usage(tmp).free > 2 * lut_nbytes + 64 * 1024**2
     except OSError:
         roomy = False
-    if roomy or is_remote(fallback):
+    if is_remote(fallback):
         return tempfile.mkdtemp(prefix="pws_lut_")
-    parent = os.path.dirname(os.path.abspath(fallback))
+    parent = _store_free_scratch_parent(fallback)
+    _clean_stale_lut_dirs(parent)
+    _clean_stale_lut_dirs(os.path.dirname(os.path.abspath(fallback)))
+    if roomy:
+        return tempfile.mkdtemp(prefix="pws_lut_")
     logger.info(
         "Temp dir %s is short of space for a %.0f MB LUT; using %s",
         tmp,
         lut_nbytes / 1024**2,
         parent,
     )
-    return tempfile.mkdtemp(prefix="_pws_lut_", dir=parent)
+    return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=parent)
 
 
 def _combine_tile_parts(
