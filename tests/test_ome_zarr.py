@@ -541,6 +541,51 @@ def test_reshard_level_kill_during_backup_delete_keeps_attributes(
     assert np.array_equal(np.asarray(level), a)
 
 
+def test_recover_drops_a_backup_left_by_a_kill_during_its_delete(
+    tmp_path, monkeypatch
+):
+    """A half-deleted `0__pre_reshard` beside a finished level is removed.
+
+    Killed while deleting the backup, the reshard had already swapped the
+    new level in. Nothing else would ever delete the rest of the backup,
+    which can be as large as level 0 itself.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the store.
+    monkeypatch : pytest.MonkeyPatch
+        Makes the backup's delete stop half-way, as a kill would.
+    """
+    out, a = _merged_level(tmp_path)
+    real_rmtree = ome_zarr_mod.shutil.rmtree
+
+    def killed_rmtree(path, *args, **kwargs):
+        if str(path).endswith("__pre_reshard") and not kwargs.get(
+            "ignore_errors"
+        ):
+            files = sorted(p for p in Path(path).rglob("*") if p.is_file())
+            for f in files[: len(files) // 2]:
+                f.unlink()
+            raise KeyboardInterrupt("killed")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(ome_zarr_mod.shutil, "rmtree", killed_rmtree)
+    with pytest.raises(KeyboardInterrupt):
+        reshard_level(out, "0", shard=(2, 32, 32), progress=False)
+    monkeypatch.undo()
+    backup = tmp_path / "s.zarr" / "0__pre_reshard"
+    assert backup.exists()
+
+    assert ome_zarr_mod.recover_interrupted_reshard(out, "0") is False
+
+    assert not backup.exists()
+    level = zarr.open_array(f"{out}/0", mode="r")
+    assert level.shards == (2, 32, 32)
+    assert np.array_equal(np.asarray(level), a)
+    assert level.attrs["patchworks_merge_state"] == "done"
+
+
 def test_reshard_level_rerun_recovers_a_kill_between_renames(
     tmp_path, monkeypatch
 ):

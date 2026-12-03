@@ -977,6 +977,50 @@ def test_reshard_script_restores_a_level_left_under_backup(tmp_path):
     assert module._recover(group) == []
 
 
+def test_reshard_script_recovers_only_the_groups_it_reshards(
+    tmp_path, monkeypatch
+):
+    """`--labels-only` must leave the image group's scratch arrays alone.
+
+    The recovery deletes `<n>__resharding`; in a group this run does not
+    reshard, that could be the in-flight copy of another writer.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the store.
+    monkeypatch : pytest.MonkeyPatch
+        Sets the script's command line.
+    """
+    import importlib.util
+
+    import numpy as np
+    import zarr
+
+    spec = importlib.util.spec_from_file_location(
+        "reshard_store", _workflow_dir() / "scripts" / "reshard_store.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    store = tmp_path / "image.zarr"
+    data = np.zeros((2, 8, 8), dtype="uint32")
+    root = zarr.open_group(str(store), mode="w", zarr_format=3)
+    root.create_array("0__pre_reshard", data=data, chunks=(1, 4, 4))
+    (store / "0__resharding").mkdir()
+    labels = root.create_group("labels").create_group("cells")
+    labels.create_array("0", data=data, chunks=(1, 4, 4), shards=(2, 8, 8))
+
+    monkeypatch.setattr(
+        sys, "argv", ["reshard_store", "--store", str(store), "--labels-only"]
+    )
+    module.main()
+
+    assert (store / "0__pre_reshard").exists()
+    assert (store / "0__resharding").exists()
+    assert not (store / "0").exists()
+
+
 def test_iso_tool_is_not_a_conda_dependency():
     """Declaring xorriso broke `pixi install` for every environment.
 

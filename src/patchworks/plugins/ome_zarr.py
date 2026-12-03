@@ -1882,9 +1882,12 @@ def recover_interrupted_reshard(
     before it would reshard it. The original is then still whole under the
     backup name, so it is renamed back. The rewritten copy may well be
     complete too, but nothing on disk proves it, so it is discarded and the
-    reshard redone. A stale `component__resharding` from a kill during the
-    write is removed as well, so the next attempt starts from an empty
-    directory.
+    reshard redone. A kill during the last step, the delete of the backup,
+    leaves both `component` and part of `component__pre_reshard`: the swap
+    had then completed (the backup only ever sits beside a finished copy,
+    which already carries the attributes), so the backup is deleted. A
+    stale `component__resharding` from a kill during the write is removed
+    as well, so the next attempt starts from an empty directory.
 
     Call it before opening an array that may have been resharded. With
     nothing to recover it changes nothing, so calling it twice, or on a
@@ -1919,6 +1922,14 @@ def recover_interrupted_reshard(
         )
         backup.rename(old)
         restored = True
+    elif backup.exists():
+        logger.warning(
+            "removing %s: left by a reshard of %s/%s killed after its swap",
+            backup.name,
+            group_path,
+            component,
+        )
+        shutil.rmtree(backup, ignore_errors=True)
     shutil.rmtree(
         Path(group_path) / f"{component}__resharding", ignore_errors=True
     )

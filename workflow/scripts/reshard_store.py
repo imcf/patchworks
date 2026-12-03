@@ -39,7 +39,11 @@ docs/guide/snakemake.md).
 SAFETY
 ------
 * Nothing else may be touching the store while this runs. Make sure no
-  Snakemake job is still going (`squeue -u $USER`).
+  Snakemake job is still going (`squeue -u $USER`). That includes the
+  recovery it starts with: a level an interrupted reshard left as
+  `<n>__pre_reshard` is renamed back, and its `<n>__resharding` copy
+  deleted, in every group it is about to reshard -- the in-flight copy of
+  a merge still resharding that group would be deleted too.
 * Each level is written to a temporary sibling and only then swapped in, so
   an interruption leaves the original intact -- but it needs transient free
   space equal to the largest level being converted. --dry-run reports it.
@@ -126,7 +130,9 @@ def _recover(group_path, dry_run=False):
 
     A run killed between the two renames of a swap leaves a level only as
     `<n>__pre_reshard`, which :func:`_levels` does not list: that level
-    would be skipped, or the store read without it.
+    would be skipped, or the store read without it. It also deletes the
+    level's `<n>__resharding` scratch copy, so nothing may be writing the
+    group meanwhile: call it only on groups this run reshards.
 
     Parameters
     ----------
@@ -239,28 +245,27 @@ def main():
             "sharding codec. Nothing to do -- sharding needs zarr v3."
         )
 
-    # Before listing levels: one an earlier run left only under its backup
-    # name would otherwise be missed.
-    groups = [store]
-    if (store / "labels").exists():
-        groups += [
-            g for g in sorted((store / "labels").iterdir()) if g.is_dir()
-        ]
-    for group in groups:
-        _recover(group, dry_run=args.dry_run)
-
-    targets = []
+    # The groups this run reshards, and only those: restoring a level also
+    # deletes its `__resharding` scratch copy, so a group left out by
+    # --labels-only / --image-only must not be touched.
+    groups = []
     if not args.labels_only:
-        for lvl in _levels(store):
-            targets.append((str(store), lvl, f"image level {lvl}"))
+        groups.append((store, "image level"))
     if not args.image_only and (store / "labels").exists():
         for group in sorted((store / "labels").iterdir()):
-            if not group.is_dir():
-                continue
-            for lvl in _levels(group):
-                targets.append(
-                    (str(group), lvl, f"labels/{group.name} level {lvl}")
-                )
+            if group.is_dir():
+                groups.append((group, f"labels/{group.name} level"))
+
+    # Before listing levels: one an earlier run left only under its backup
+    # name would otherwise be missed.
+    for group, _ in groups:
+        _recover(group, dry_run=args.dry_run)
+
+    targets = [
+        (str(group), lvl, f"{name} {lvl}")
+        for group, name in groups
+        for lvl in _levels(group)
+    ]
 
     if not targets:
         raise SystemExit("found no arrays to reshard")
