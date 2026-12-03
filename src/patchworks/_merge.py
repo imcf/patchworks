@@ -1200,7 +1200,8 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
     scratch) is preferred: it is local and fast to memory-map. On HPC nodes
     it is also often small or RAM-backed, and a LUT runs to hundreds of MB,
     so when it cannot hold the LUT with some headroom the directory is
-    created next to the store holding *fallback* instead, never inside it:
+    created next to the store holding *fallback* instead, never inside it
+    unless that location is not writable:
     a killed run (SIGKILL) skips the cleanup, and a LUT left in an OME-Zarr
     store ends up in its exports. Stale `_pws_lut_*` directories from earlier
     killed runs are removed from there, and from inside the store where older
@@ -1237,7 +1238,17 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
         lut_nbytes / 1024**2,
         parent,
     )
-    return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=parent)
+    try:
+        return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=parent)
+    except OSError as exc:
+        # The parent above a store can belong to someone else (a writable
+        # `image.zarr` in a read-only project dir): a LUT that may leak into
+        # the store beats a merge that fails.
+        beside = os.path.dirname(os.path.abspath(fallback))
+        logger.warning(
+            "Cannot use %s for the LUT (%s); using %s", parent, exc, beside
+        )
+        return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=beside)
 
 
 def _combine_tile_parts(

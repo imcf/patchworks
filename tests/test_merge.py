@@ -88,3 +88,29 @@ def test_lut_scratch_dir_removes_only_stale_lut_dirs(monkeypatch, tmp_path):
         assert other.exists()
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def test_lut_scratch_dir_falls_back_beside_out_path_when_parent_is_read_only(
+    monkeypatch, tmp_path
+):
+    import shutil
+    import tempfile
+
+    from patchworks._merge import _lut_scratch_dir
+
+    _fake_small_tmp(monkeypatch)
+    out = tmp_path / "image.zarr" / "labels" / "nuclei"
+    out.parent.mkdir(parents=True)
+    real = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        if kwargs.get("dir") == str(tmp_path):
+            raise PermissionError("read-only project dir")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    path = _lut_scratch_dir(10**6, str(out))
+    try:
+        assert os.path.dirname(path) == str(out.parent)
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
