@@ -2459,6 +2459,136 @@ def test_merge_without_its_tiles_or_labels_says_what_to_delete(tmp_path):
         _run_merge(tmp_path, finished=False)
 
 
+def test_merge_retried_after_an_in_place_merge_skips_the_size_filter(
+    tmp_path, monkeypatch
+):
+    """Killed after an in-place merge that applied the size filter itself:
+    the retry must not filter level 0 again (a full read and rewrite), and
+    still finishes the label image."""
+    import json
+    import logging
+    import runpy
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+    import zarr
+
+    import patchworks._volume_filter as volume_filter
+    from patchworks import create_stage, merge_tile_labels, stage_tile
+    from patchworks.plugins.ome_zarr import to_ome_zarr
+
+    work = tmp_path / "work"
+    run = work / "cells"
+    (run / "seg").mkdir(parents=True)
+    store = work / "image.zarr"
+    to_ome_zarr(
+        np.zeros((1, 4, 32, 64), "uint16"),
+        store,
+        axes="czyx",
+        n_levels=1,
+        pixel_size={"z": 0.5, "y": 0.5, "x": 0.5},
+        progress=False,
+    )
+    group = f"{store}/labels/cells"
+    zarr.open_group(str(store), mode="a").require_group("labels").require_group(
+        "cells"
+    )
+    create_stage(group, (4, 32, 64), (4, 32, 32), component="0")
+    image = np.zeros((4, 32, 64), "uint8")
+    image[1:3, 4:12, 26:38] = 1  # across the seam at x = 32: 192 voxels
+    image[0:2, 20:30, 40:50] = 1  # 200 voxels
+    image[3, 30, 60] = 1  # 1 voxel: dropped by the filter
+    parts = str(run / "parts")
+    counts = {
+        i: stage_tile(
+            image,
+            lambda t: ndi_label(t),
+            group,
+            i,
+            tile_shape=(4, 32, 32),
+            component="0",
+            parts_dir=parts,
+        )
+        for i in range(2)
+    }
+    for i, n in counts.items():
+        (run / "seg" / f"{i}.done").write_text(
+            json.dumps({"counts": {str(i): n}})
+        )
+    # The first attempt: merged in place, filtered with it, then killed.
+    merge_tile_labels(
+        group,
+        write_to=group,
+        input_component="0",
+        output_component="0",
+        label_counts=counts,
+        parts_dir=parts,
+        min_voxels=10,
+        objects_out={},
+        n_workers=1,
+    )
+    tiles = run / "tiles.json"
+    tiles.write_text(
+        json.dumps(
+            {
+                "batches": [[0], [1]],
+                "target_path": group,
+                "target_component": "0",
+                "in_place": True,
+                "tile_shape": [4, 32, 32],
+                "overlap": [0, 0, 0],
+            }
+        )
+    )
+
+    def refiltered(*args, **kwargs):
+        raise AssertionError("level 0 was size-filtered again")
+
+    monkeypatch.setattr(volume_filter, "filter_labels_by_size", refiltered)
+    snake = SimpleNamespace(
+        config={
+            "work_dir": str(work),
+            "label_name": "cells",
+            "level": 0,
+            "min_volume": 1.25,  # 10 voxels of 0.125
+        },
+        input=SimpleNamespace(tiles=str(tiles)),
+        output=[str(run / "labels.done")],
+        log=[str(run / "logs" / "merge.log")],
+    )
+    scripts = str(_workflow_dir() / "scripts")
+    sys.path.insert(0, scripts)
+    saved = sys.stdout, sys.stderr, list(logging.getLogger().handlers)
+    try:
+        runpy.run_path(f"{scripts}/merge.py", init_globals={"snakemake": snake})
+    finally:
+        sys.path.remove(scripts)
+        sys.stdout, sys.stderr = saved[0], saved[1]
+        logging.getLogger().handlers[:] = saved[2]
+    assert (run / "labels.done").exists()
+    labels = np.asarray(zarr.open_array(f"{group}/0", mode="r"))
+    assert sorted(np.unique(labels).tolist()) == [0, 1, 2]
+
+
+def ndi_label(tile):
+    """Connected components of a tile, as a segmenter's labels.
+
+    Parameters
+    ----------
+    tile : numpy.ndarray
+        The tile's mask.
+
+    Returns
+    -------
+    numpy.ndarray
+        Its labels, `int32`.
+    """
+    from scipy import ndimage as ndi
+
+    return ndi.label(tile)[0].astype("int32")
+
+
 def test_a_seeded_config_starts_once_its_seeds_are_ready():
     """cells grows from nuclei: it starts as soon as the nuclei labels are
     ready (registered), not when nuclei's run ends -- its object table can

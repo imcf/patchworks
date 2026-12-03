@@ -20,6 +20,7 @@ from patchworks import (
     set_compression,
 )
 from patchworks._chunks import _get_available_memory
+from patchworks._merge import _MERGE_STATE
 from patchworks._provenance import write_provenance
 from patchworks._volume_filter import (
     filter_labels_by_size,
@@ -320,6 +321,16 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
+# A retry after a later step failed (reshard, pyramid, table): an in-place
+# merge that finished returns at once, without the tiles' sums. Its own size
+# filter (`fused`) is in the labels already, so it must not run again.
+merged_before = in_place and staged.attrs.get(_MERGE_STATE) == "done"
+if merged_before:
+    print(
+        "[patchworks] merge: an earlier attempt merged the labels; "
+        "finishing the steps after it"
+    )
+
 _, n_objects = merge_tile_labels(
     target_path,
     write_to=label_group if not in_place else target_path,
@@ -355,6 +366,11 @@ if (min_voxels or max_voxels) and objects:
         f"{max_volume or 'inf'}] µm³ ([{min_voxels or 0}, "
         f"{max_voxels or 'inf'}] voxels) applied with the merge, "
         f"{len(objects['label'])} object(s) remain"
+    )
+elif (min_voxels or max_voxels) and fused and merged_before:
+    print(
+        "[patchworks] volume filter: applied by the earlier attempt's "
+        f"merge, {n_objects} object(s) remain"
     )
 elif min_voxels or max_voxels:
     n_objects, n_removed = filter_labels_by_size(

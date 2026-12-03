@@ -32,6 +32,13 @@ logger = logging.getLogger(__name__)
 
 _LUT_WARN_THRESHOLD = 100_000_000  # warn when max_label > 100 M (LUT > 800 MB)
 
+# Attributes recording how far an in-place size filter got, like the merge's
+# `patchworks_merge_state`. Pass 2 rewrites the array through a renumbering
+# LUT: a kill part-way leaves old and new ids side by side, and counting them
+# again would merge unrelated objects that now share an id.
+_FILTER_STATE = "patchworks_size_filter_state"
+_FILTER_RESULT = "patchworks_size_filter"
+
 
 def voxel_volume(voxel_size: "dict[str, float]") -> float:
     """Physical volume of one voxel, from a per-axis calibration.
@@ -163,7 +170,17 @@ def filter_labels_by_size(
     Returns
     -------
     tuple of int
-        `(n_kept, n_removed)`.
+        `(n_kept, n_removed)`. When the array records a finished filter
+        with the same bounds and *relabel*, its recorded result, without
+        reading or writing the array again.
+
+    Raises
+    ------
+    ValueError
+        If neither *min_voxels* nor *max_voxels* is given.
+    RuntimeError
+        If an earlier filter of this array stopped while rewriting it, so
+        its labels are part renumbered and part not.
 
     Examples
     --------
@@ -187,6 +204,33 @@ def filter_labels_by_size(
 
     root = zarr.open_group(store_path, mode="r+")
     z = root[component]
+    params = {
+        "min_voxels": None if min_voxels is None else int(min_voxels),
+        "max_voxels": None if max_voxels is None else int(max_voxels),
+        "relabel": bool(relabel),
+    }
+    state = z.attrs.get(_FILTER_STATE)
+    if state == "running":
+        raise RuntimeError(
+            f"{store_path}/{component} was left half-filtered by an earlier "
+            "size filter, so its labels are part renumbered and part not and "
+            "cannot be filtered again. Re-run the segmentation for this label "
+            "(delete the label group and its tiles.json) to rebuild it from "
+            "scratch."
+        )
+    done = z.attrs.get(_FILTER_RESULT) if state == "done" else None
+    if isinstance(done, dict) and {k: done.get(k) for k in params} == params:
+        # A retry after a later failure (the pyramid, say): already filtered.
+        logger.info(
+            "filter_labels_by_size: %s/%s is already filtered (%s kept); "
+            "nothing to do",
+            store_path,
+            component,
+            done["n_kept"],
+        )
+        return int(done["n_kept"]), int(done["n_removed"])
+    # Other bounds than a finished filter's: its output is consistent, so
+    # filtering it again is safe and runs.
     # Whole shards: threads writing chunks of one shard lose each other's
     slices = chunk_slices(z.shape, io_chunks(z))
     n_threads = max(1, int(n_workers or cpu_allocation()))
@@ -271,6 +315,9 @@ def filter_labels_by_size(
         z[sl] = lut[block].astype(out_dtype)
 
     if n_removed or relabel:
+        # From here the array is being overwritten: a crash must leave
+        # evidence, not something that looks like untouched input.
+        z.attrs[_FILTER_STATE] = "running"
         with ThreadPoolExecutor(n_threads) as pool:
             for _ in track(
                 pool.map(_apply, occupied),
@@ -278,6 +325,13 @@ def filter_labels_by_size(
                 len(occupied),
             ):
                 pass
+    # Result first, state last: "done" is only ever seen with its result.
+    z.attrs[_FILTER_RESULT] = {
+        **params,
+        "n_kept": n_kept,
+        "n_removed": n_removed,
+    }
+    z.attrs[_FILTER_STATE] = "done"
 
     bounds = "-".join(
         str(v) if v is not None else "" for v in (min_voxels, max_voxels)
