@@ -37,11 +37,11 @@ pixi run start            # opens http://localhost:8501
     - Leave tiling and everything else as it is.
 3. **Check.** At the bottom, the form lists anything still missing. When it
    says "The config is complete", go on.
-4. **2 · Plan & launch.** Leave the *Environment* it suggests. If the image
-   is not converted yet, choose `Convert only`, press **Launch**, wait
-   until it is done, then press **Check and plan** (it shows the tiles, the
-   GPU jobs and the size of the result). *Try it on a GPU* draws a few
-   segmented tiles to judge your diameter by.
+4. **2 · Plan & launch.** Leave the *Environment* it suggests.
+    Optional, to check before spending GPU hours: choose `Convert only`,
+    press **Launch**, wait until it is done, then press **Check and plan**
+    (it shows the tiles, the GPU jobs and the size of the result); *Try it
+    on a GPU* draws a few segmented tiles to judge your diameter by.
 5. **Launch.** Choose `Everything` and the run mode
    `Submit — controller as a SLURM job (recommended)`, then press
    **Launch**. `Dry run` first if you only want to see the steps. You can
