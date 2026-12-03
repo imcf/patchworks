@@ -822,6 +822,48 @@ def test_a_finished_run_is_left_alone(tmp_path):
     assert stale_preparation({**cfg, "overlap": 32}) == []
 
 
+def test_a_finished_run_with_other_settings_is_reported(tmp_path):
+    """A segmentation run to the end on the wrong channel, then the config
+    fixed: nothing was redone and nothing said. The finished run is still
+    left alone, but the changed settings are listed so the launch can warn."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256], finished=True)
+    assert finished_with_other_settings(cfg) == []  # same settings
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == ["channel: 0 -> 1"]
+    assert stale_preparation(now) == []  # still not redone on its own
+
+
+def test_an_unfinished_run_is_not_reported_as_finished(tmp_path):
+    """An unfinished run with other settings is prepared again
+    (`stale_preparation`); the finished-run warning stays silent."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256])
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == []
+    assert stale_preparation(now) == ["channel: 0 -> 1"]
+    # No tiles.json at all (never prepared): nothing to compare.
+    assert finished_with_other_settings({**cfg, "label_name": "none"}) == []
+
+
+def test_the_launchers_warn_about_a_finished_run():
+    """The Snakefile and run_multi both call the helper, outside the
+    dry-run branch of the stale-preparation handling (dry runs warn too)."""
+    from pathlib import Path
+
+    wf = Path(__file__).resolve().parents[1] / "workflow"
+    snakefile = (wf / "Snakefile").read_text()
+    multi = (wf / "scripts" / "run_multi.py").read_text()
+    assert "finished_with_other_settings(config)" in snakefile
+    assert "NOT redone" in snakefile
+    assert "finished_with_other_settings(" in multi
+    assert "NOT " in multi
+
+
 def test_tiles_from_before_the_settings_were_recorded(tmp_path):
     """A tiles.json without its settings (every run so far): one-plane
     tiles under 3-D Cellpose, or an explicit tile_shape other than its

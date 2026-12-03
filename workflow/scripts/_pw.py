@@ -232,6 +232,41 @@ def stale_preparation(cfg: dict) -> list[str]:
     return preparation_changes(manifest, cfg)
 
 
+def finished_with_other_settings(cfg: dict) -> list[str]:
+    """How a finished run's saved settings differ from what *cfg* asks for.
+
+    A finished run is never redone on its own (`stale_preparation` leaves it
+    alone: deleting its labels is how a segmentation is redone), so a config
+    fixed after the run -- the wrong `channel`, say -- changed nothing and
+    said nothing. The caller warns with this list instead. `finish()` keeps
+    `tiles.json`, so the settings the run was prepared with are still there.
+    Only the settings that drive preparation are compared (`PREPARED_KEYS`):
+    merge-time ones such as `min_volume` or `sequential_labels` are not
+    saved, and a change to them goes unseen.
+
+    Parameters
+    ----------
+    cfg : dict
+        A segmentation config (`work_dir`, `label_name`, ...), as the run
+        will see it.
+
+    Returns
+    -------
+    list of str
+        The changed settings (:func:`preparation_changes`); empty when the
+        run is not finished (`stale_preparation` handles it then), has no
+        readable `tiles.json`, or was made with these settings.
+    """
+    run = Path(cfg["work_dir"]) / cfg.get("label_name", "labels")
+    if not (run / "labels.done").exists():
+        return []
+    try:
+        manifest = json.loads((run / "tiles.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return preparation_changes(manifest, cfg)
+
+
 def clear_preparation(cfg: dict) -> None:
     """Make a run prepare again: its tiles, and the batches segmented from
     them, go (prepare recreates the stage store or label group itself).

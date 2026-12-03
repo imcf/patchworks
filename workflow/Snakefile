@@ -30,7 +30,11 @@ if getattr(workflow, "is_main_process", True) and not os.environ.get(
     # when the config changes (rerun triggers: mtime), and its tiles would be
     # segmented with these settings -- 2-D tiles in 3-D, say. Prepare again.
     # (run_multi does this itself, with its shared tile_shape.)
-    from _pw import clear_preparation, stale_preparation
+    from _pw import (
+        clear_preparation,
+        finished_with_other_settings,
+        stale_preparation,
+    )
 
     # Only for a run that segments: one asked for named targets (convert
     # only, say) leaves the tiles alone.
@@ -58,6 +62,20 @@ if getattr(workflow, "is_main_process", True) and not os.environ.get(
                 file=sys.stderr,
             )
             clear_preparation(config)
+
+    # A finished run is never redone on its own (deleting its labels is how
+    # a segmentation is redone), so a config changed since says nothing by
+    # itself: warn on every launch, dry runs included.
+    _finished = [] if _targets else finished_with_other_settings(config)
+    if _finished:
+        print(
+            f"[patchworks] {config['label_name']}: finished with other "
+            f"settings ({'; '.join(_finished)}); its labels were NOT redone. "
+            f"To segment again, delete "
+            f"{config['work_dir']}/{config['label_name']} and "
+            f"{config['work_dir']}/image.zarr/labels/{config['label_name']}",
+            file=sys.stderr,
+        )
 
 include: "rules/common.smk"
 include: "rules/convert.smk"
