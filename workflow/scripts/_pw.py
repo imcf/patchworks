@@ -269,6 +269,9 @@ def finished_with_other_settings(cfg: dict) -> list[str]:
     saved = manifest.get("settings")
     if saved is None:
         return preparation_changes(manifest, cfg)
+    # Nor a setting a later version stopped recording: it would read as
+    # changed to None on every launch.
+    saved = {k: v for k, v in saved.items() if k in PREPARED_KEYS}
     now = _only_saved(saved, prepared_settings(cfg))
     if cfg.get("tile_shape", "auto") in ("auto", None, ""):
         # The sizer chose that shape (and may choose another next launch,

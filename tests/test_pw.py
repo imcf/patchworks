@@ -862,6 +862,10 @@ def test_a_finished_run_is_not_reported_for_what_is_no_setting(tmp_path):
     del manifest["settings"]["overlap"]
     (run / "tiles.json").write_text(json.dumps(manifest))
     assert finished_with_other_settings({**auto, "overlap": 99}) == []
+    # A setting a later version no longer records is not "changed to None".
+    manifest["settings"]["retired_setting"] = 3
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings(auto) == []
 
 
 def test_an_unfinished_run_is_not_reported_as_finished(tmp_path):
