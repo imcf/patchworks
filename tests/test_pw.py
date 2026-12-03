@@ -836,6 +836,34 @@ def test_a_finished_run_with_other_settings_is_reported(tmp_path):
     assert stale_preparation(now) == []  # still not redone on its own
 
 
+def test_a_finished_run_is_not_reported_for_what_is_no_setting(tmp_path):
+    """An automatic tile_shape was the sizer's choice, and a key the run did
+    not record may be a default added since: neither is a change. A real
+    channel change, or another explicit tile_shape, still is."""
+    import json
+
+    from _pw import finished_with_other_settings
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    run = _prepared_run(
+        tmp_path, {**cfg, "tile_shape": [16, 256, 256]}, [16, 256, 256], True
+    )
+    auto = {**cfg, "tile_shape": "auto"}
+    assert finished_with_other_settings(auto) == []
+    assert finished_with_other_settings({**cfg, "tile_shape": None}) == []
+    (changed,) = finished_with_other_settings(
+        {**cfg, "tile_shape": [8, 64, 64]}
+    )
+    assert changed.startswith("tile_shape:")
+    assert finished_with_other_settings({**auto, "channel": 1}) == [
+        "channel: 0 -> 1"
+    ]
+    manifest = json.loads((run / "tiles.json").read_text())
+    del manifest["settings"]["overlap"]
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings({**auto, "overlap": 99}) == []
+
+
 def test_an_unfinished_run_is_not_reported_as_finished(tmp_path):
     """An unfinished run with other settings is prepared again
     (`stale_preparation`); the finished-run warning stays silent."""
