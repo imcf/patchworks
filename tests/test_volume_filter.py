@@ -226,3 +226,53 @@ def test_size_filter_skips_background_chunks_and_matches_serial(tmp_path):
     assert out1 == out4 and np.array_equal(lab1, lab4)
     assert set(np.unique(lab1).tolist()) == {0, 1}
     assert (lab1[2:6, 2:14] == 1).all()
+
+
+def test_size_filter_refuses_an_array_it_left_half_rewritten(tmp_path):
+    """A filter killed while rewriting leaves old and new ids mixed.
+
+    Counting them again would join unrelated objects sharing an id, so a
+    rerun must stop with the remedy instead of filtering the wrong objects.
+    """
+    import pytest
+
+    from patchworks import filter_labels_by_size
+
+    path = str(tmp_path / "labels.zarr")
+    root = _write_labels(path, np.array([[0, 5, 5, 9]]), chunks=(1, 4))
+    root["labels"].attrs["patchworks_size_filter_state"] = "running"
+
+    with pytest.raises(RuntimeError, match="half-filtered.*Re-run"):
+        filter_labels_by_size(path, "labels", min_voxels=2)
+    assert np.asarray(root["labels"]).tolist() == [[0, 5, 5, 9]]
+
+
+def test_size_filter_records_its_result_and_a_rerun_writes_nothing(
+    tmp_path, monkeypatch
+):
+    """A retry after a later step failed returns the recorded result.
+
+    The filter renumbers in place, so a second pass would be a full read
+    and rewrite of level 0 for nothing.
+    """
+    from patchworks import filter_labels_by_size
+
+    path = str(tmp_path / "labels.zarr")
+    root = _write_labels(path, np.array([[0, 5, 5, 9]]), chunks=(1, 4))
+    assert filter_labels_by_size(path, "labels", min_voxels=2) == (1, 1)
+    attrs = dict(root["labels"].attrs)
+    assert attrs["patchworks_size_filter_state"] == "done"
+    assert attrs["patchworks_size_filter"]["n_kept"] == 1
+
+    def untouched(self, *args, **kwargs):
+        raise AssertionError("the array was read or written again")
+
+    with monkeypatch.context() as m:
+        m.setattr(zarr.Array, "__setitem__", untouched)
+        m.setattr(zarr.Array, "__getitem__", untouched)
+        assert filter_labels_by_size(path, "labels", min_voxels=2) == (1, 1)
+    assert np.asarray(root["labels"]).tolist() == [[0, 1, 1, 0]]
+
+    # Other bounds: the labels are consistent, so they are filtered again.
+    assert filter_labels_by_size(path, "labels", min_voxels=3) == (0, 1)
+    assert np.asarray(root["labels"]).tolist() == [[0, 0, 0, 0]]

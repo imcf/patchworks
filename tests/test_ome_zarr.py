@@ -526,6 +526,31 @@ def test_reshard_level_false_is_a_noop(tmp_path):
     assert np.array_equal(np.asarray(z), a)
 
 
+@pytest.mark.parametrize("shard", [(2, 32, 32), True])
+def test_reshard_level_skips_an_array_already_so(tmp_path, shard):
+    """A retried merge must not rewrite a level that has its layout already.
+
+    The rewrite is a full read and write of level 0; when the chunks and
+    shards asked for are on disk already it changes nothing.
+    """
+    a = np.arange(4 * 64 * 64, dtype="uint32").reshape(4, 64, 64)
+    out = to_ome_zarr(
+        a, tmp_path / "s.zarr", axes="zyx", n_levels=1, chunks=(2, 16, 16)
+    )
+    reshard_level(out, "0", shard=shard, chunks=(2, 16, 16), progress=False)
+    level = tmp_path / "s.zarr" / "0"
+    mtimes = {p: p.stat().st_mtime_ns for p in level.rglob("*")}
+
+    reshard_level(out, "0", shard=shard, chunks=(2, 16, 16), progress=False)
+    assert {p: p.stat().st_mtime_ns for p in level.rglob("*")} == mtimes
+
+    # Other chunks than those on disk: rewritten.
+    reshard_level(out, "0", shard=shard, chunks=(1, 16, 16), progress=False)
+    after = zarr.open_array(f"{out}/0", mode="r")
+    assert after.chunks == (1, 16, 16)
+    assert np.array_equal(np.asarray(after), a)
+
+
 def test_glob_without_sequence_pattern_says_so(tmp_path):
     """A glob input must name the missing setting, not blame the format.
 

@@ -20,11 +20,13 @@ from patchworks import (
     set_compression,
 )
 from patchworks._chunks import _get_available_memory
+from patchworks._merge import _MERGE_STATE
 from patchworks._provenance import write_provenance
 from patchworks._volume_filter import (
     filter_labels_by_size,
     max_voxels_for_volume,
     min_voxels_for_volume,
+    record_size_filter,
 )
 from patchworks.plugins.ome_zarr import (
     _default_axes,
@@ -337,6 +339,16 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
+# A retry after a later step failed (reshard, pyramid, table): an in-place
+# merge that finished returns at once, without the tiles' sums. Its own size
+# filter (`fused`) is in the labels already, so it must not run again.
+merged_before = in_place and staged.attrs.get(_MERGE_STATE) == "done"
+if merged_before:
+    print(
+        "[patchworks] merge: an earlier attempt merged the labels; "
+        "finishing the steps after it"
+    )
+
 if halos_needed(cfg, in_place, dict(staged.attrs)):
     # A missing halo file would silently degrade the stitching.
     check_halos(halo_path(work_dir, label_name), label_counts)
@@ -369,13 +381,30 @@ _, n_objects = merge_tile_labels(
 
 # The size filter judges whole objects, never one tile's fragment, and runs
 # before the pyramid so every level reflects it.
-if (min_voxels or max_voxels) and objects:
+filtered_in_merge = bool(min_voxels or max_voxels) and bool(
+    objects or (fused and merged_before)
+)
+if filtered_in_merge:
+    n_kept = len(objects["label"]) if objects else n_objects
+    which = "an earlier attempt's merge" if merged_before else "the merge"
     print(
         f"[patchworks] volume filter: [{min_volume or 0}, "
         f"{max_volume or 'inf'}] µm³ ([{min_voxels or 0}, "
-        f"{max_voxels or 'inf'}] voxels) applied with the merge, "
-        f"{len(objects['label'])} object(s) remain"
+        f"{max_voxels or 'inf'}] voxels) applied with {which}, "
+        f"{n_kept} object(s) remain"
     )
+    if n_kept is not None:
+        # Recorded as the size filter records itself: `finish` removes the
+        # tiles' sums before the end, so a retry after that (no longer
+        # `fused`) finds level 0 filtered instead of rewriting all of it.
+        record_size_filter(
+            zarr.open_array(f"{label_group}/0", mode="r+"),
+            min_voxels,
+            max_voxels,
+            cfg.get("sequential_labels", True),
+            n_kept,
+            None,  # the merge does not count what it dropped
+        )
 elif min_voxels or max_voxels:
     n_objects, n_removed = filter_labels_by_size(
         label_group,

@@ -1870,6 +1870,39 @@ def _to_zarr_level(
         arr.rechunk(sh).store(z, lock=False, compute=True)
 
 
+def _has_layout(
+    level, shard: ShardSpec, chunks: Union[tuple[int, ...], None]
+) -> bool:
+    """Whether an array already has the chunks and shards asked for.
+
+    Resolved as :func:`reshard_level`'s rewrite would resolve them.
+
+    Parameters
+    ----------
+    level : zarr.Array
+        The array.
+    shard : bool or tuple of int
+        Sharding request; see :func:`_shard_for`.
+    chunks : tuple of int or None
+        Inner chunks asked for; `None` keeps the array's own.
+
+    Returns
+    -------
+    bool
+        `True` when rewriting would produce the same chunks and shards.
+    """
+    inner = tuple(
+        max(1, min(int(c), int(n)))
+        for c, n in zip(chunks or level.chunks, level.shape)
+    )
+    sh = _shard_for(shard, inner, level.shape, level.dtype, 3)
+    return (
+        sh is not None
+        and tuple(level.chunks) == inner
+        and tuple(level.shards or ()) == tuple(sh)
+    )
+
+
 def reshard_level(
     group_path: Union[str, Path],
     component: str = "0",
@@ -1888,7 +1921,8 @@ def reshard_level(
     :func:`_to_zarr_level`, is safe because one writer owns every shard.
 
     The cost is one extra full read+write of the level, which is why this is
-    opt-in rather than implied by `shard`.
+    opt-in rather than implied by `shard`. An array that already has the
+    requested chunks and shards is left as is.
 
     Array attributes are carried across. That matters for a label level 0:
     the merge records how far it got there, and losing that would let a
@@ -1929,6 +1963,10 @@ def reshard_level(
             target,
             _NGFF_VERSION,
         )
+        return target
+    if _has_layout(_open_group(group_path)[component], shard, chunks):
+        # Already so (a retried merge, say): a full rewrite for nothing.
+        logger.info("%s already has the requested shards; left as is", target)
         return target
 
     grp = _open_group(group_path)
