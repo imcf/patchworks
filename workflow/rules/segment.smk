@@ -13,7 +13,7 @@ rule fetch_model:
 
 checkpoint prepare:
     input:
-        IMAGE_OK,
+        ancient(IMAGE_OK),
         OCCUPANCY_OK,
     output:
         tiles=TILES,
@@ -29,7 +29,7 @@ rule segment:
     input:
         tiles=TILES,
         stage=STAGE_OK,
-        image=IMAGE_OK,
+        image=ancient(IMAGE_OK),
         model=MODEL_OK,
     output:
         f"{RUN}/seg/{{batch}}.done",

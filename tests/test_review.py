@@ -206,3 +206,107 @@ def test_plain_viewer_shows_relations_on_hover(scene, tmp_path):
     cilia = viewer.layers["cilia_labels"].features
     assert {"index", "n_nuclei_labels", "n_cilia_labels"} <= set(cyto.columns)
     assert "cyto_labels_id" in cilia.columns
+
+
+def _leftovers(directory):
+    """Names of the files in *directory*, for asserting nothing is left.
+
+    Parameters
+    ----------
+    directory : Path
+        The folder to list.
+
+    Returns
+    -------
+    list of str
+        The sorted file names.
+    """
+    return sorted(p.name for p in directory.iterdir())
+
+
+def _boom(self, *args, **kwargs):
+    """Stand in for a sheet writer that dies mid-write.
+
+    Parameters
+    ----------
+    *args, **kwargs
+        Ignored.
+    """
+    raise RuntimeError("killed mid-write")
+
+
+def test_relation_workbook_failed_write_leaves_nothing(
+    scene, tmp_path, monkeypatch
+):
+    pytest.importorskip("openpyxl")
+    rv = Review(scene)
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(pd.DataFrame, "to_excel", _boom)
+    with pytest.raises((RuntimeError, IndexError)):
+        rv.relation_workbook("cilia_labels", "cyto_labels", out / "rel.xlsx")
+    assert _leftovers(out) == []
+
+
+def test_relation_workbook_failed_rewrite_keeps_old(
+    scene, tmp_path, monkeypatch
+):
+    pytest.importorskip("openpyxl")
+    rv = Review(scene)
+    out = tmp_path / "out"
+    out.mkdir()
+    book = rv.relation_workbook("cilia_labels", "cyto_labels", out / "r.xlsx")
+    before = book.read_bytes()
+    monkeypatch.setattr(pd.DataFrame, "to_excel", _boom)
+    with pytest.raises((RuntimeError, IndexError)):
+        rv.relation_workbook("cilia_labels", "cyto_labels", book)
+    assert book.read_bytes() == before
+    assert _leftovers(out) == ["r.xlsx"]
+
+
+def test_relation_workbook_csv_failure_leaves_no_partial_pair(
+    scene, tmp_path, monkeypatch
+):
+    from patchworks import _review as review
+
+    monkeypatch.setattr(review, "EXCEL_MAX_ROWS", 3)
+    rv = Review(scene)
+    out = tmp_path / "out"
+    out.mkdir()
+    real = pd.DataFrame.to_csv
+    calls = []
+
+    def second_fails(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("killed mid-write")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", second_fails)
+    with pytest.raises(RuntimeError):
+        rv.relation_workbook("cilia_labels", "cyto_labels", out / "r.xlsx")
+    assert _leftovers(out) == []
+
+
+def test_relation_workbook_csv_replace_order(scene, tmp_path, monkeypatch):
+    from patchworks import _review as review
+
+    monkeypatch.setattr(review, "EXCEL_MAX_ROWS", 3)
+    rv = Review(scene)
+    out = tmp_path / "out"
+    out.mkdir()
+    real = review.os.replace
+    calls = []
+
+    def die_on_second(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise RuntimeError("killed between replaces")
+        return real(src, dst)
+
+    monkeypatch.setattr(review.os, "replace", die_on_second)
+    with pytest.raises(RuntimeError):
+        rv.relation_workbook("cilia_labels", "cyto_labels", out / "r.xlsx")
+    # The parent csv went first; the child (last) is still absent, so the
+    # pair does not look complete to the up-to-date check.
+    assert _leftovers(out) == ["r_cyto_labels.csv"]

@@ -20,11 +20,13 @@ from patchworks import (
     set_compression,
 )
 from patchworks._chunks import _get_available_memory
+from patchworks._merge import _MERGE_STATE
 from patchworks._provenance import write_provenance
 from patchworks._volume_filter import (
     filter_labels_by_size,
     max_voxels_for_volume,
     min_voxels_for_volume,
+    record_size_filter,
 )
 from patchworks.plugins.ome_zarr import (
     _default_axes,
@@ -37,11 +39,15 @@ from patchworks.plugins.ome_zarr import (
 )
 
 from _pw import (
+    check_halos,
     halo_path,
+    halos_needed,
     load_tiles_json,
     merge_connectivity,
     parts_path,
+    remove_stage,
     stage_path,
+    stage_trash_path,
     start_log,
 )
 
@@ -206,19 +212,32 @@ def finish(group, record=None, objects=None) -> None:
     """
     write_seam_report(group, record)
     write_object_table(group, objects or {})
-    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
     if not in_place:
-        # The scratch store and its marker go together, or a rerun would
-        # segment into a store that no longer exists.
-        shutil.rmtree(stage_path(work_dir, label_name), ignore_errors=True)
-        Path(f"{stage_path(work_dir, label_name)}.done").unlink(missing_ok=True)
+        # The scratch store and its marker go together, and the store goes
+        # whole: renamed away first, so a stop during the (long) deletion
+        # never leaves a half-deleted stage for a rerun to merge again.
+        remove_stage(stage_path(work_dir, label_name))
+    # The tiles' files (sums, halos) go after the stage: a rerun of a merge
+    # killed before here (the stage still there) merges again and must find
+    # them, or it would not fuse the object table and the size filter, nor
+    # stitch with the halos, as the first attempt did. One killed after the
+    # stage is gone takes the finish-only path above, which reads none.
+    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
+    shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     print(f"[patchworks] labels written to {group}")
     open(snakemake.output[0], "w").close()  # noqa: F821
 
 
+# A stage removal stopped part-way (remove_stage) left its trash: delete it.
+if not in_place:
+    shutil.rmtree(
+        stage_trash_path(stage_path(work_dir, label_name)), ignore_errors=True
+    )
+
 # A merge stopped after removing the scratch store (before this order was
-# fixed): its labels are written if their pyramid is; finish the rest. If not,
-# the segmented tiles are gone and only redoing the segmentation helps.
+# fixed, or while deleting it): its labels are written if their pyramid is;
+# finish the rest. If not, the segmented tiles are gone and only redoing the
+# segmentation helps.
 if not in_place and not Path(target_path).exists():
     if _finished(label_group):
         print(
@@ -329,6 +348,20 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
+# A retry after a later step failed (reshard, pyramid, table): an in-place
+# merge that finished returns at once, without the tiles' sums. Its own size
+# filter (`fused`) is in the labels already, so it must not run again.
+merged_before = in_place and staged.attrs.get(_MERGE_STATE) == "done"
+if merged_before:
+    print(
+        "[patchworks] merge: an earlier attempt merged the labels; "
+        "finishing the steps after it"
+    )
+
+if halos_needed(cfg, in_place, dict(staged.attrs)):
+    # A missing halo file would silently degrade the stitching.
+    check_halos(halo_path(work_dir, label_name), label_counts)
+
 _, n_objects = merge_tile_labels(
     target_path,
     write_to=label_group if not in_place else target_path,
@@ -354,17 +387,33 @@ _, n_objects = merge_tile_labels(
     max_voxels=max_voxels if fused else None,
     objects_out=objects,
 )
-shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
 
 # The size filter judges whole objects, never one tile's fragment, and runs
 # before the pyramid so every level reflects it.
-if (min_voxels or max_voxels) and objects:
+filtered_in_merge = bool(min_voxels or max_voxels) and bool(
+    objects or (fused and merged_before)
+)
+if filtered_in_merge:
+    n_kept = len(objects["label"]) if objects else n_objects
+    which = "an earlier attempt's merge" if merged_before else "the merge"
     print(
         f"[patchworks] volume filter: [{min_volume or 0}, "
         f"{max_volume or 'inf'}] µm³ ([{min_voxels or 0}, "
-        f"{max_voxels or 'inf'}] voxels) applied with the merge, "
-        f"{len(objects['label'])} object(s) remain"
+        f"{max_voxels or 'inf'}] voxels) applied with {which}, "
+        f"{n_kept} object(s) remain"
     )
+    if n_kept is not None:
+        # Recorded as the size filter records itself: `finish` removes the
+        # tiles' sums before the end, so a retry after that (no longer
+        # `fused`) finds level 0 filtered instead of rewriting all of it.
+        record_size_filter(
+            zarr.open_array(f"{label_group}/0", mode="r+"),
+            min_voxels,
+            max_voxels,
+            cfg.get("sequential_labels", True),
+            n_kept,
+            None,  # the merge does not count what it dropped
+        )
 elif min_voxels or max_voxels:
     n_objects, n_removed = filter_labels_by_size(
         label_group,

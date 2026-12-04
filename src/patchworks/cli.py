@@ -558,6 +558,12 @@ def _cmd_filter(args: argparse.Namespace) -> int:
     """
     from ._filter import filter_labels
 
+    if args.out == args.name:
+        print(
+            f"--out {args.out!r} is the label image being filtered; it would "
+            "be deleted before it is read. Give another --out."
+        )
+        return 2
     if (
         args.min_volume is None
         and args.max_volume is None
@@ -1062,6 +1068,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--max-volume", type=float, help="µm³ (voxels if uncalibrated)"
+    )
+    p.add_argument(
+        "--min-length",
+        type=float,
+        help="µm along the object's main axis (voxels if uncalibrated)",
     )
     p.add_argument(
         "--out", help="new label image's name (default NAME_filtered)"

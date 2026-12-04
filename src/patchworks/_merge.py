@@ -23,6 +23,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product as _iproduct
@@ -1110,6 +1111,88 @@ def _remove_scratch(cleanup_path: str | None) -> None:
     logger.info("Removed scratch store %s", cleanup_path)
 
 
+_LUT_PREFIX = "_pws_lut_"
+# A merge keeps its LUT directory for its relabel pass only, which on a huge
+# store can still run past a day; a week-old one was left by a killed run
+# (SLURM time limit, OOM), not by a merge still running.
+_LUT_STALE_SECONDS = 7 * 24 * 3600
+
+
+def _store_free_scratch_parent(path: str) -> str:
+    """The directory to put scratch files in when they cannot go in `/tmp`.
+
+    Walks up from *path* to the directory that holds the outermost `*.zarr`
+    on it, so scratch never lands inside an OME-Zarr store (where it ends up
+    in zip and ISO exports and makes zarr warn on every group listing).
+
+    Parameters
+    ----------
+    path : str
+        The output array's path, normally `image.zarr/labels/<name>/0`.
+
+    Returns
+    -------
+    str
+        The first ancestor of *path* that is not inside a `.zarr` directory,
+        or the directory holding *path* when it is in none.
+    """
+    parent = os.path.dirname(os.path.abspath(path))
+    probe = parent
+    while True:
+        up = os.path.dirname(probe)
+        if probe.endswith(".zarr"):
+            parent = up
+        if up == probe:
+            return parent
+        probe = up
+
+
+def _clean_stale_lut_dirs(
+    directory: str, max_age: float = _LUT_STALE_SECONDS
+) -> list[str]:
+    """Delete `_pws_lut_*` directories that a killed merge left behind.
+
+    Only directories with that prefix and not modified for *max_age* seconds
+    go, so a merge still running (several labels of one `run_multi` can share
+    a parent) keeps its own. Errors are ignored: this is housekeeping.
+
+    Parameters
+    ----------
+    directory : str
+        The directory to look in. Not searched recursively.
+    max_age : float
+        The age in seconds, by modification time, from which a directory
+        counts as stale.
+
+    Returns
+    -------
+    list of str
+        The paths removed.
+    """
+    removed: list[str] = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return removed
+    now = time.time()
+    for name in names:
+        if not name.startswith(_LUT_PREFIX):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if (
+                not os.path.isdir(path)
+                or now - os.stat(path).st_mtime < max_age
+            ):
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+        logger.info("Removed stale LUT scratch %s", path)
+    return removed
+
+
 def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
     """Create a temp directory with room for the merge LUT.
 
@@ -1117,15 +1200,20 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
     scratch) is preferred: it is local and fast to memory-map. On HPC nodes
     it is also often small or RAM-backed, and a LUT runs to hundreds of MB,
     so when it cannot hold the LUT with some headroom the directory is
-    created next to *fallback* instead.
+    created next to the store holding *fallback* instead, never inside it
+    unless that location is not writable:
+    a killed run (SIGKILL) skips the cleanup, and a LUT left in an OME-Zarr
+    store ends up in its exports. Stale `_pws_lut_*` directories from earlier
+    killed runs are removed from there, and from inside the store where older
+    versions put them.
 
     Parameters
     ----------
     lut_nbytes : int
         The LUT's size.
     fallback : str
-        The output store, next to which the directory goes when the temp dir
-        is short of space.
+        The output array's path, next to whose `.zarr` store the directory
+        goes when the temp dir is short of space.
 
     Returns
     -------
@@ -1137,16 +1225,30 @@ def _lut_scratch_dir(lut_nbytes: int, fallback: str) -> str:
         roomy = shutil.disk_usage(tmp).free > 2 * lut_nbytes + 64 * 1024**2
     except OSError:
         roomy = False
-    if roomy or is_remote(fallback):
+    if is_remote(fallback):
         return tempfile.mkdtemp(prefix="pws_lut_")
-    parent = os.path.dirname(os.path.abspath(fallback))
+    parent = _store_free_scratch_parent(fallback)
+    _clean_stale_lut_dirs(parent)
+    _clean_stale_lut_dirs(os.path.dirname(os.path.abspath(fallback)))
+    if roomy:
+        return tempfile.mkdtemp(prefix="pws_lut_")
     logger.info(
         "Temp dir %s is short of space for a %.0f MB LUT; using %s",
         tmp,
         lut_nbytes / 1024**2,
         parent,
     )
-    return tempfile.mkdtemp(prefix="_pws_lut_", dir=parent)
+    try:
+        return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=parent)
+    except OSError as exc:
+        # The parent above a store can belong to someone else (a writable
+        # `image.zarr` in a read-only project dir): a LUT that may leak into
+        # the store beats a merge that fails.
+        beside = os.path.dirname(os.path.abspath(fallback))
+        logger.warning(
+            "Cannot use %s for the LUT (%s); using %s", parent, exc, beside
+        )
+        return tempfile.mkdtemp(prefix=_LUT_PREFIX, dir=beside)
 
 
 def _combine_tile_parts(
@@ -1418,10 +1520,47 @@ def zarr_native_merge(
     Returns
     -------
     int or None
-        The object count when *sequential* is set, else `None`.
+        The saved count (possibly `None`) for a completed in-place merge,
+        regardless of the current layout. Otherwise, the object count when
+        *sequential* is set, else `None`.
+
+    Raises
+    ------
+    RuntimeError
+        An earlier in-place merge was interrupted during relabeling.
+    ValueError
+        Invalid tile counts or output chunks differing from the source
+        chunking when merging in place.
+    OverflowError
+        The merged labels exceed the capacity of the dtype when merging
+        in place.
     """
     root = zarr.open_group(staged_path, mode="r+")
     arr = root[staged_component]
+    in_place = (staged_path, staged_component) == (out_path, out_component)
+    if in_place:
+        # A second in-place pass would offset global ids again. Check the
+        # saved state before using tile counts from the original layout.
+        state = arr.attrs.get(_MERGE_STATE)
+        if state == "running":
+            raise RuntimeError(
+                f"{out_path}/{out_component} was left half-merged by an "
+                "earlier attempt, so its labels are part local and part "
+                "global and cannot be merged again. Re-run the segmentation "
+                "for this label (delete the label group and its tiles.json) "
+                "to rebuild it from scratch."
+            )
+        if state == "done":
+            n = arr.attrs.get(_MERGE_COUNT)
+            logger.info(
+                "zarr_native_merge: %s/%s is already merged (%s objects); "
+                "nothing to do",
+                out_path,
+                out_component,
+                n,
+            )
+            return n
+
     shape, chunk_shape = arr.shape, io_chunks(arr)
 
     n_per_dim = [(s + c - 1) // c for s, c in zip(shape, chunk_shape)]
@@ -1547,7 +1686,6 @@ def zarr_native_merge(
 
     # Relabel in place when output is input: safe once the boundary scan
     # is done, and each worker owns whole chunks.
-    in_place = (staged_path, staged_component) == (out_path, out_component)
     if in_place:
         if _label_dtype(arr.dtype, max_label) != arr.dtype:
             raise OverflowError(
@@ -1562,26 +1700,6 @@ def zarr_native_merge(
                 "output_chunks cannot differ from the source chunking when "
                 "merging in place (the array is rewritten, not recreated)"
             )
-        # A second in-place pass would offset global ids again: record the state.
-        state = arr.attrs.get(_MERGE_STATE)
-        if state == "running":
-            raise RuntimeError(
-                f"{out_path}/{out_component} was left half-merged by an "
-                "earlier attempt, so its labels are part local and part "
-                "global and cannot be merged again. Re-run the segmentation "
-                "for this label (delete the label group and its tiles.json) "
-                "to rebuild it from scratch."
-            )
-        if state == "done":
-            n = arr.attrs.get(_MERGE_COUNT)
-            logger.info(
-                "zarr_native_merge: %s/%s is already merged (%s objects); "
-                "nothing to do",
-                out_path,
-                out_component,
-                n,
-            )
-            return n
         logger.info("zarr_native_merge: relabeling in place, no second store")
 
     out_root = zarr.open_group(out_path, mode="a")

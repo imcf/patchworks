@@ -166,6 +166,29 @@ def _workflow_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "workflow"
 
 
+def test_rules_after_convert_take_the_image_marker_as_ancient():
+    """Rewriting the store's root file must not rerun prepare.
+
+    The marker is `image.zarr/zarr.json`, which `fix-metadata`, label
+    registration and the like rewrite. With `rerun-triggers: mtime` (the
+    SLURM profile) a plain input made the next launch see the image newer
+    than `tiles.json` and rerun prepare -> segment -> merge, and an in-place
+    prepare deletes the finished labels first. Only `convert` produces it.
+    """
+    rules = _workflow_dir() / "rules"
+    convert = (rules / "convert.smk").read_text()
+    segment = (rules / "segment.smk").read_text()
+    # convert's own output stays the bare marker.
+    assert "output:\n        IMAGE_OK," in convert
+    # Every other use is an input, and none may be a plain one.
+    for text in (convert, segment):
+        assert text.count("IMAGE_OK") == text.count("ancient(IMAGE_OK)") + (
+            1 if text is convert else 0
+        )
+    assert "ancient(IMAGE_OK)" in convert  # occupancy
+    assert segment.count("ancient(IMAGE_OK)") == 2  # prepare, segment
+
+
 def test_occupancy_is_a_submitted_rule_not_a_localrule():
     """The occupancy build must never run on the submit host.
 
@@ -2485,9 +2508,10 @@ def test_the_snakefile_validates_in_the_main_process_only():
     assert "    validate_config(config)" in snakefile
 
 
-def _run_merge(tmp_path, *, finished: bool):
+def _run_merge(tmp_path, *, finished: bool, trash: bool = False):
     """merge.py run as Snakemake would, after an earlier attempt removed its
-    stage store: with the labels registered (finished) or not."""
+    stage store: with the labels registered (finished) or not, and with
+    *trash* the half-deleted store that attempt was stopped deleting."""
     import json
     import runpy
     import sys
@@ -2531,6 +2555,8 @@ def _run_merge(tmp_path, *, finished: bool):
         )
     )
     (run / "seg" / "0.done").write_text(json.dumps({"counts": {"0": 2}}))
+    if trash:
+        (run / "stage.zarr.deleting" / "staged" / "c").mkdir(parents=True)
     out = run / "labels.done"
     snake = SimpleNamespace(
         config={"work_dir": str(work), "label_name": "cells", "level": 0},
@@ -2564,9 +2590,189 @@ def test_merge_finishes_what_an_earlier_attempt_left(tmp_path):
     assert (run / "seams.json").exists()
 
 
+def test_merge_stopped_deleting_its_stage_finishes_and_clears_it(tmp_path):
+    """Killed while deleting the stage store: the store was renamed away
+    first, so the rerun finishes the finished labels (never merges them
+    again from a half-deleted store) and deletes the leftover."""
+    out, run = _run_merge(tmp_path, finished=True, trash=True)
+    assert out.exists()
+    assert not (run / "stage.zarr.deleting").exists()
+    assert not (run / "stage.zarr").exists()
+
+
+def test_merge_removes_its_stage_whole():
+    """The stage store goes in one rename (`remove_stage`), never by a
+    long `rmtree` a kill can stop half-way: a half-deleted `stage.zarr`
+    would make the rerun delete the finished labels and merge again from
+    it, its lost chunks read as 0. The leftover is cleared before the rerun
+    decides from whether the store exists."""
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    finish = src.split("def finish(")[1].split("\ndef ")[0]
+    finish = finish.split("\n# ")[0]
+    assert "remove_stage(stage_path(work_dir, label_name))" in finish
+    assert "shutil.rmtree(stage_path(" not in src
+    cleared = src.index("stage_trash_path(stage_path(")
+    assert cleared < src.index("if not in_place and not Path(target_path)")
+
+
 def test_merge_without_its_tiles_or_labels_says_what_to_delete(tmp_path):
     with pytest.raises(RuntimeError, match="segment again"):
         _run_merge(tmp_path, finished=False)
+
+
+@pytest.mark.parametrize("parts_kept", [True, False])
+def test_merge_retried_after_an_in_place_merge_skips_the_size_filter(
+    tmp_path, monkeypatch, parts_kept
+):
+    """Killed after an in-place merge that applied the size filter itself:
+    the retry must not filter level 0 again (a full read and rewrite), and
+    still finishes the label image. Either right after the merge, the
+    tiles' sums still there, or once `finish` removed them, which leaves
+    the retry not `fused`."""
+    import json
+    import logging
+    import runpy
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+    import zarr
+
+    import patchworks._volume_filter as volume_filter
+    from patchworks import create_stage, merge_tile_labels, stage_tile
+    from patchworks.plugins.ome_zarr import to_ome_zarr
+
+    work = tmp_path / "work"
+    run = work / "cells"
+    (run / "seg").mkdir(parents=True)
+    store = work / "image.zarr"
+    to_ome_zarr(
+        np.zeros((1, 4, 32, 64), "uint16"),
+        store,
+        axes="czyx",
+        n_levels=1,
+        pixel_size={"z": 0.5, "y": 0.5, "x": 0.5},
+        progress=False,
+    )
+    group = f"{store}/labels/cells"
+    zarr.open_group(str(store), mode="a").require_group("labels").require_group(
+        "cells"
+    )
+    create_stage(group, (4, 32, 64), (4, 32, 32), component="0")
+    image = np.zeros((4, 32, 64), "uint8")
+    image[1:3, 4:12, 26:38] = 1  # across the seam at x = 32: 192 voxels
+    image[0:2, 20:30, 40:50] = 1  # 200 voxels
+    image[3, 30, 60] = 1  # 1 voxel: dropped by the filter
+    parts = str(run / "parts")
+    counts = {
+        i: stage_tile(
+            image,
+            lambda t: ndi_label(t),
+            group,
+            i,
+            tile_shape=(4, 32, 32),
+            component="0",
+            parts_dir=parts,
+        )
+        for i in range(2)
+    }
+    for i, n in counts.items():
+        (run / "seg" / f"{i}.done").write_text(
+            json.dumps({"counts": {str(i): n}})
+        )
+    tiles = run / "tiles.json"
+    tiles.write_text(
+        json.dumps(
+            {
+                "batches": [[0], [1]],
+                "target_path": group,
+                "target_component": "0",
+                "in_place": True,
+                "tile_shape": [4, 32, 32],
+                "overlap": [0, 0, 0],
+            }
+        )
+    )
+
+    snake = SimpleNamespace(
+        config={
+            "work_dir": str(work),
+            "label_name": "cells",
+            "level": 0,
+            "min_volume": 1.25,  # 10 voxels of 0.125
+            # Level 0 keeps the tiles' chunks: the merge's tile check would
+            # trip on a resharded one before seeing it is merged (PR #50).
+            "chunk_layout": "tiles",
+        },
+        input=SimpleNamespace(tiles=str(tiles)),
+        output=[str(run / "labels.done")],
+        log=[str(run / "logs" / "merge.log")],
+    )
+    scripts = str(_workflow_dir() / "scripts")
+
+    def run_merge():
+        sys.path.insert(0, scripts)
+        saved = sys.stdout, sys.stderr, list(logging.getLogger().handlers)
+        try:
+            runpy.run_path(
+                f"{scripts}/merge.py", init_globals={"snakemake": snake}
+            )
+        finally:
+            sys.path.remove(scripts)
+            sys.stdout, sys.stderr = saved[0], saved[1]
+            logging.getLogger().handlers[:] = saved[2]
+
+    # The first attempt: merged in place, filtered with it, then killed.
+    if parts_kept:  # right after the merge
+        merge_tile_labels(
+            group,
+            write_to=group,
+            input_component="0",
+            output_component="0",
+            label_counts=counts,
+            parts_dir=parts,
+            min_voxels=10,
+            objects_out={},
+            n_workers=1,
+        )
+    else:  # once `finish` removed the tiles' sums, before its marker
+        run_merge()
+        assert not Path(parts).exists()
+        (run / "labels.done").unlink()
+
+    real_filter = volume_filter.filter_labels_by_size
+
+    def no_rewrite(*args, **kwargs):
+        def untouched(self, *a, **k):
+            raise AssertionError("level 0 was size-filtered again")
+
+        with monkeypatch.context() as m:
+            m.setattr(zarr.Array, "__setitem__", untouched)
+            return real_filter(*args, **kwargs)
+
+    monkeypatch.setattr(volume_filter, "filter_labels_by_size", no_rewrite)
+    run_merge()
+    assert (run / "labels.done").exists()
+    labels = np.asarray(zarr.open_array(f"{group}/0", mode="r"))
+    assert sorted(np.unique(labels).tolist()) == [0, 1, 2]
+
+
+def ndi_label(tile):
+    """Connected components of a tile, as a segmenter's labels.
+
+    Parameters
+    ----------
+    tile : numpy.ndarray
+        The tile's mask.
+
+    Returns
+    -------
+    numpy.ndarray
+        Its labels, `int32`.
+    """
+    from scipy import ndimage as ndi
+
+    return ndi.label(tile)[0].astype("int32")
 
 
 def test_a_seeded_config_starts_once_its_seeds_are_ready():
@@ -3101,3 +3307,89 @@ def test_merged_labels_are_written_for_viewers(
     assert not is_stale(path) and len(read_columns(path)["label"]) == 2
     entries = read_ngff_attr(group.attrs, "image-label")["properties"]
     assert [e["label-value"] for e in entries] == [1, 2]
+
+
+def test_run_multi_rebuilds_the_labels_list_after_the_merges():
+    """The concurrent merges each read-modify-write the `labels` list of the
+    one image.zarr, so one name can be lost; the driver rebuilds the list from
+    the label images on disk once they have all finished, even if one failed."""
+    src = (_workflow_dir() / "scripts" / "run_multi.py").read_text()
+    call = src.index("rebuild_labels_list(image_store)")
+    assert src.index("status = run_after(") < call
+    # before the exit taken when a config failed, so its siblings' names count
+    assert call < src.index("skipping relations")
+
+
+def test_merge_keeps_the_halos_until_the_run_is_complete():
+    """The halos are removed by `finish()`, not right after the merge.
+
+    The steps after `merge_tile_labels` (volume filter, resharding, pyramid,
+    object table) can be killed and retried by Snakemake; a non-in-place
+    retry merges again from the stage. With the halos gone, `stitch: iou`
+    would silently fall back to the IoU of the boundary slices.
+    """
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    cleanup = (
+        "shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)"
+    )
+    assert src.count(cleanup) == 1
+    finish = src.index("def finish(")
+    assert finish < src.index(cleanup) < src.index("snakemake.output[0]")
+    assert src.index("register_labels(\n") > src.index("merge_tile_labels(")
+    # Defined before the pyramid is registered, so run after it.
+    assert finish < src.index("group = register_labels(")
+    assert src.rindex("finish(group, record, objects)") > src.index(
+        "group = register_labels("
+    )
+    # After the stage-deletion block, so a rerun finds either the halos and
+    # the stage, or neither (and takes the finish-only path).
+    stage = src.index("stage_path(work_dir, label_name)", finish)
+    parts = (
+        "shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)"
+    )
+    assert src.count(parts) == 1
+    assert stage < src.index(parts)
+    assert stage < src.index(cleanup)
+    done = src.index('print(f"[patchworks] labels written')
+    assert src.index(parts) < done
+    assert src.index(cleanup) < done
+    # And checked before the merge reads them.
+    assert src.index("check_halos(") < src.index(
+        "_, n_objects = merge_tile_labels("
+    )
+
+
+def test_check_halos_refuses_missing_halo_files(tmp_path):
+    """A tile with labels and no halo file must fail, not degrade silently."""
+    import sys
+
+    sys.path.insert(0, str(_workflow_dir() / "scripts"))
+    import pytest
+    from _pw import check_halos
+
+    halo = tmp_path / "halo"
+    # Directory missing, every tile with labels lacks its file.
+    with pytest.raises(RuntimeError, match="Segment again"):
+        check_halos(halo, {0: 3, 1: 0})
+    halo.mkdir()
+    np.savez(halo / "0.npz", n=np.asarray(3))
+    check_halos(halo, {0: 3, 1: 0})  # tile 1 has no labels: needs no file
+    with pytest.raises(RuntimeError, match=r"\[2\]"):
+        check_halos(halo, {0: 3, 1: 0, 2: 1})
+
+
+def test_halos_needed_only_when_the_merge_will_run():
+    """A finished in-place merge, or a non-IoU one, must not demand halos."""
+    sys.path.insert(0, str(_workflow_dir() / "scripts"))
+    from _pw import halos_needed
+
+    assert halos_needed({"stitch": "iou"}, False, {})
+    assert halos_needed({"stitch": "iou"}, True, {})
+    assert halos_needed(
+        {"stitch": "iou"}, True, {"patchworks_merge_state": "running"}
+    )
+    assert not halos_needed(
+        {"stitch": "iou"}, True, {"patchworks_merge_state": "done"}
+    )
+    assert not halos_needed({"stitch": "touch"}, False, {})
+    assert not halos_needed({}, True, {})

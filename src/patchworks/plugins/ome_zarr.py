@@ -1870,6 +1870,39 @@ def _to_zarr_level(
         arr.rechunk(sh).store(z, lock=False, compute=True)
 
 
+def _has_layout(
+    level, shard: ShardSpec, chunks: Union[tuple[int, ...], None]
+) -> bool:
+    """Whether an array already has the chunks and shards asked for.
+
+    Resolved as :func:`reshard_level`'s rewrite would resolve them.
+
+    Parameters
+    ----------
+    level : zarr.Array
+        The array.
+    shard : bool or tuple of int
+        Sharding request; see :func:`_shard_for`.
+    chunks : tuple of int or None
+        Inner chunks asked for; `None` keeps the array's own.
+
+    Returns
+    -------
+    bool
+        `True` when rewriting would produce the same chunks and shards.
+    """
+    inner = tuple(
+        max(1, min(int(c), int(n)))
+        for c, n in zip(chunks or level.chunks, level.shape)
+    )
+    sh = _shard_for(shard, inner, level.shape, level.dtype, 3)
+    return (
+        sh is not None
+        and tuple(level.chunks) == inner
+        and tuple(level.shards or ()) == tuple(sh)
+    )
+
+
 def recover_interrupted_reshard(
     group_path: Union[str, Path], component: str = "0"
 ) -> bool:
@@ -1954,7 +1987,8 @@ def reshard_level(
     :func:`_to_zarr_level`, is safe because one writer owns every shard.
 
     The cost is one extra full read+write of the level, which is why this is
-    opt-in rather than implied by `shard`.
+    opt-in rather than implied by `shard`. An array that already has the
+    requested chunks and shards is left as is.
 
     Array attributes are carried across. That matters for a label level 0:
     the merge records how far it got there, and losing that would let a
@@ -2000,8 +2034,12 @@ def reshard_level(
             _NGFF_VERSION,
         )
         return target
-
     recover_interrupted_reshard(group_path, component)
+    if _has_layout(_open_group(group_path)[component], shard, chunks):
+        # Already so (a retried merge, say): a full rewrite for nothing.
+        logger.info("%s already has the requested shards; left as is", target)
+        return target
+
     grp = _open_group(group_path)
     level = grp[component]
     attrs = dict(level.attrs)
@@ -3834,6 +3872,65 @@ def _label_level_count(
     return count
 
 
+def _reconcile_labels_list(labels_grp) -> tuple[list[str], list[str]]:
+    """Work out what a `labels` group's list should say, from what is on disk.
+
+    The list must name label images that exist (readers open each one),
+    and should name all of them. Listed entries keep their order, those
+    without a label image are dropped, and label images missing from the
+    list are appended in sorted order, so the result is deterministic.
+
+    Parameters
+    ----------
+    labels_grp : zarr.Group
+        The image's `labels` group.
+
+    Returns
+    -------
+    listed : list of str
+        The list as stored now.
+    names : list of str
+        The list as it should be.
+    """
+    listed = list(read_ngff_attr(labels_grp.attrs, "labels", []) or [])
+    images = {
+        k
+        for k, g in labels_grp.groups()
+        if read_ngff_attr(g.attrs, "multiscales")
+    }
+    names = [n for n in listed if n in images]
+    names += sorted(images - set(names))
+    return listed, names
+
+
+def rebuild_labels_list(store: Union[str, Path]) -> list[str]:
+    """Rewrite an image's `labels` list from the label images on disk.
+
+    Several merges registering labels into one store at the same time can
+    lose a name (each reads the list, appends its own and writes it back),
+    so a driver running them concurrently calls this once they are all done.
+
+    Parameters
+    ----------
+    store : str or Path
+        The OME-Zarr image, writable.
+
+    Returns
+    -------
+    list of str
+        The list as written; empty when the image has no `labels` group.
+    """
+    root = zarr.open_group(str(store).rstrip("/"), mode="r+")
+    try:
+        labels_grp = root["labels"]
+    except KeyError:
+        return []
+    listed, names = _reconcile_labels_list(labels_grp)
+    if names != listed:
+        write_ngff_attrs(labels_grp, labels=names)
+    return names
+
+
 def fix_ngff_metadata(store: Union[str, Path]) -> list[str]:
     """Repair, in place, what older patchworks versions wrote wrongly.
 
@@ -3905,16 +4002,8 @@ def fix_ngff_metadata(store: Union[str, Path]) -> list[str]:
         labels_grp = root["labels"]
     except KeyError:
         return done
-    listed = list(read_ngff_attr(labels_grp.attrs, "labels", []) or [])
-    images = {
-        k
-        for k, g in labels_grp.groups()
-        if read_ngff_attr(g.attrs, "multiscales")
-    }
-    # The list must name label images that exist (readers open each one),
-    # and should name all of them.
-    names = [n for n in listed if n in images]
-    names += sorted(images - set(names))
+    listed, names = _reconcile_labels_list(labels_grp)
+    images = set(names)
     if names != listed:
         write_ngff_attrs(labels_grp, labels=names)
         gone = [n for n in listed if n not in images]
@@ -4006,6 +4095,12 @@ def register_labels(
     group with NGFF `image-label` metadata, lists *name* in
     `labels/.zattrs`, and inherits the parent image's pixel calibration
     (unless *pixel_size* is given).
+
+    The list is rebuilt from the label images on disk, which narrows but
+    does not close the race of several registrations into one store at
+    once (one can still drop another's name until the next rebuild); a
+    driver running them concurrently calls :func:`rebuild_labels_list` at
+    the end.
 
     Parameters
     ----------
@@ -4103,11 +4198,14 @@ def register_labels(
         write_provenance(grp, provenance)
 
         labels_grp = _open_group(f"{store}/labels")
-        registered = list(read_ngff_attr(labels_grp.attrs, "labels", []) or [])
-        # Entries whose group was deleted (an rm -r of a label image) would
-        # send every reader to open something that is not there.
-        present = {k for k, _ in labels_grp.groups()}
-        registered = [n for n in registered if n in present]
+        # Self-healing: another merge registering into this store at the same
+        # time may have written its list between our read and write (a lost
+        # update). Rebuilding from the label images on disk means whichever
+        # writer finishes last names everyone already written. This narrows
+        # the race but does not close it (A reads, B writes, A writes can
+        # still drop B until the next rebuild), which is why run_multi
+        # rebuilds the list once more when all its merges are over.
+        _, registered = _reconcile_labels_list(labels_grp)
         if name not in registered:
             registered.append(name)
         write_ngff_attrs(labels_grp, labels=registered)
@@ -4171,7 +4269,9 @@ def write_labels(
         Show a per-level dask progress bar (default `True`).
     overwrite : bool, optional
         Replace an existing label image of the same *name* (default
-        `False`).
+        `False`). The old one is deleted before *labels* is computed, so
+        *labels* must not read from `labels/<name>` itself (a lazy array
+        built on it): the source would be gone before it is read.
     n_objects : int or None, optional
         Exact non-background object count, if known — forwarded to
         :func:`register_labels`; see its docstring for what this enables.

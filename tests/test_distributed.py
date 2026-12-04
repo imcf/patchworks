@@ -1,5 +1,6 @@
 """Tests for the per-tile distributed building blocks."""
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -369,6 +370,69 @@ def test_in_place_merge_is_not_applied_twice(tmp_path):
     ] = "running"
     with pytest.raises(RuntimeError, match="half-merged"):
         merge_tile_labels(stage, **kwargs)
+
+
+@pytest.mark.parametrize("state", ["done", "running"])
+def test_in_place_merge_recovery_after_resharding(tmp_path, state):
+    """Recovery uses the saved state, not the old tile counts.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the label store.
+    state : str
+        Whether the original merge finished or was interrupted.
+    """
+    from patchworks._chunks import io_chunks
+    from patchworks._merge import zarr_native_merge
+    from patchworks.plugins.ome_zarr import reshard_level
+
+    stage = str(tmp_path / "stage.zarr")
+    data = np.array([[1, 0, 0, 1], [1, 0, 0, 1]], dtype="int32")
+    root = zarr.open_group(stage, mode="w", zarr_format=3)
+    arr = root.create_array("0", data=data, chunks=(2, 2))
+    arr.attrs["custom"] = "keep me"
+    assert io_chunks(arr) == (2, 2)
+    merge = partial(
+        zarr_native_merge,
+        stage,
+        "0",
+        stage,
+        "0",
+        label_counts={0: 1, 1: 1},
+        sequential=True,
+        n_workers=1,
+    )
+    if state == "done":
+        assert merge() == 2
+    else:
+        arr.attrs["patchworks_merge_state"] = "running"
+
+    reshard_level(stage, shard=(2, 4), progress=False)
+
+    arr = zarr.open_group(stage, mode="r")["0"]
+    assert arr.chunks == (2, 2)
+    assert arr.shards == io_chunks(arr) == (2, 4)
+    assert arr.attrs["patchworks_merge_state"] == state
+    assert arr.attrs["custom"] == "keep me"
+    before = arr[:]
+    metadata = arr.metadata.to_dict()
+    if state == "done":
+        assert arr.attrs["patchworks_n_objects"] == 2
+        assert merge() == 2
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            merge()
+        assert str(exc.value) == (
+            f"{stage}/0 was left half-merged by an earlier attempt, so its "
+            "labels are part local and part global and cannot be merged again. "
+            "Re-run the segmentation for this label (delete the label group "
+            "and its tiles.json) to rebuild it from scratch."
+        )
+
+    after = zarr.open_group(stage, mode="r")["0"]
+    np.testing.assert_array_equal(after[:], before)
+    assert after.metadata.to_dict() == metadata
 
 
 def test_stage_tile_returns_dense_label_count(tmp_path):
