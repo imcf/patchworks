@@ -166,6 +166,29 @@ def _workflow_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "workflow"
 
 
+def test_rules_after_convert_take_the_image_marker_as_ancient():
+    """Rewriting the store's root file must not rerun prepare.
+
+    The marker is `image.zarr/zarr.json`, which `fix-metadata`, label
+    registration and the like rewrite. With `rerun-triggers: mtime` (the
+    SLURM profile) a plain input made the next launch see the image newer
+    than `tiles.json` and rerun prepare -> segment -> merge, and an in-place
+    prepare deletes the finished labels first. Only `convert` produces it.
+    """
+    rules = _workflow_dir() / "rules"
+    convert = (rules / "convert.smk").read_text()
+    segment = (rules / "segment.smk").read_text()
+    # convert's own output stays the bare marker.
+    assert "output:\n        IMAGE_OK," in convert
+    # Every other use is an input, and none may be a plain one.
+    for text in (convert, segment):
+        assert text.count("IMAGE_OK") == text.count("ancient(IMAGE_OK)") + (
+            1 if text is convert else 0
+        )
+    assert "ancient(IMAGE_OK)" in convert  # occupancy
+    assert segment.count("ancient(IMAGE_OK)") == 2  # prepare, segment
+
+
 def test_occupancy_is_a_submitted_rule_not_a_localrule():
     """The occupancy build must never run on the submit host.
 
