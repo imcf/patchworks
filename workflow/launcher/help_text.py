@@ -28,6 +28,10 @@ HELP = {
     "`clusters.yaml`, so its identity is not checked. Only when you run "
     "this app yourself, on a network you trust.",
     # -- what to run --------------------------------------------------------
+    "form_mode": "**Simple**: what a first run needs; tuning settings that "
+    "are automatic or off by default (conversion, tiling, merge, notifications"
+    " ...) are hidden and keep their values. **Advanced**: every setting. "
+    "Switching loses nothing: the config is the same either way.",
     "run_kind": "**One segmentation**: one label image (say the cells).\n\n"
     "**Several**: label images of the same image (nuclei, cells, cilia ...) "
     "segmented side by side, then related: which nucleus is in which cell.",

@@ -3342,6 +3342,186 @@ CHUNK_LAYOUTS = ("auto", "viewer", "tiles")
 RUN_KINDS = ("One segmentation", "Several segmentations + relations")
 
 
+# ---------------------------------------------------------------------------
+# Simple and Advanced: which of the Configure form's fields a first run needs
+# ---------------------------------------------------------------------------
+
+#: The Configure form's two views: Simple hides the groups below.
+FORM_MODES = ("Simple", "Advanced")
+
+#: The groups of fields Simple hides: its title on the page, then each
+#: field's widget key and the value a fresh form gives it. A segmentation's
+#: keys are the short ones, without a multi run's `s<i>_` prefix. Hidden
+#: fields are still drawn (out of sight) and written to the config as they
+#: are; a group whose fields hold other values is shown anyway.
+ADVANCED_ONLY: dict[str, tuple[str, dict[str, Any]]] = {
+    "conversion": (
+        "Conversion",
+        {
+            "reuse_pyramid": False,
+            "ngff_version": "auto",
+            "shard": True,
+            "compression": COMPRESSIONS[0],
+            "chunk_layout": CHUNK_LAYOUTS[0],
+            "convert_chunks": "",
+        },
+    ),
+    "tiling": (
+        "Tiling",
+        {
+            "level": 0,
+            "tile_shape": "auto",
+            "tiles_per_job": 4,
+            "gpu_memory_gb": 0,
+            "skip_empty": True,
+            "empty_threshold": "",
+        },
+    ),
+    "end_jobs": (
+        "zip / relate jobs (SLURM)",
+        {
+            "relate_partition": "",
+            "relate_qos": "",
+            "relate_mem": "",
+            "relate_cpus": 0,
+            "relate_time": 0,
+        },
+    ),
+    "merge": (
+        "Merge and label pyramid",
+        {
+            "sequential_labels": True,
+            "pyramid_levels": 5,
+            "pyramid_downscale": 2,
+            "shard_labels": True,
+            "seam_report": True,
+            "merge_workers": "",
+        },
+    ),
+    "object_table": (
+        "Object table",
+        {"object_table": True, "table_channels": ""},
+    ),
+    "notifications": (
+        "Notifications",
+        {"notify_email": "", "notify_events": ["finish", "error"]},
+    ),
+    # A segmentation's.
+    "overlap": ("overlap", {"ov": "auto"}),
+    "cellpose_gpu": ("cellpose.gpu", {"cpg": True}),
+    "cellpose_more": (
+        "more Cellpose settings",
+        {"cpx": "", "norm": "image"},
+    ),
+    "seeded_more": ("foreground and more settings", {"fg": "otsu", "px": ""}),
+    "dog_gpu": ("DoG on the GPU", {"dg": False}),
+    # The stitch field's key says whether the method fills space, which
+    # decides its default (see `segmentation_form`).
+    "stitching": (
+        "Stitching across tiles",
+        {"stitch_True": "iou", "stitch_False": "touch", "iou": 0.5},
+    ),
+}
+
+
+def advanced_changes(state: Any, group: str, prefix: str = "") -> list[str]:
+    """The fields of an Advanced-only group that hold another value than
+    a fresh form's.
+
+    A field not in *state* (not drawn yet) holds its default.
+
+    Parameters
+    ----------
+    state : mapping
+        The form's values by widget key (`st.session_state`).
+    group : str
+        A key of :data:`ADVANCED_ONLY`.
+    prefix : str, optional
+        A multi run's segmentation prefix (`s0_`), for a segmentation's
+        group.
+
+    Returns
+    -------
+    list of str
+        Their keys, without the prefix, in the group's order.
+    """
+    _, defaults = ADVANCED_ONLY[group]
+    return [
+        key
+        for key, default in defaults.items()
+        if f"{prefix}{key}" in state and state[f"{prefix}{key}"] != default
+    ]
+
+
+def simple_view(
+    state: Any, drawn: list[tuple[str, str]]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, list[str]]]]:
+    """What Simple hides of the groups drawn, and what it shows anyway.
+
+    Parameters
+    ----------
+    state : mapping
+        The form's values by widget key (`st.session_state`).
+    drawn : list of tuple
+        The Advanced-only groups this run drew, as `(group, prefix)`.
+
+    Returns
+    -------
+    tuple
+        `(hidden, kept)`: the `(group, prefix)` to hide, and the
+        `(group, prefix, changed keys)` shown although Advanced-only,
+        because a field holds another value than the default (from a
+        template, a past run or Advanced).
+    """
+    hidden, kept = [], []
+    for group, prefix in drawn:
+        changed = advanced_changes(state, group, prefix)
+        if changed:
+            kept.append((group, prefix, changed))
+        else:
+            hidden.append((group, prefix))
+    return hidden, kept
+
+
+def advanced_box_key(group: str, prefix: str = "") -> str:
+    """The key of the container that holds an Advanced-only group.
+
+    Streamlit gives the container the CSS class `st-key-<key>`, which
+    Simple's style hides.
+
+    Parameters
+    ----------
+    group : str
+        A key of :data:`ADVANCED_ONLY`.
+    prefix : str, optional
+        A multi run's segmentation prefix (`s0_`).
+
+    Returns
+    -------
+    str
+    """
+    return f"advanced_{prefix}{group}"
+
+
+def simple_style(hidden: list[tuple[str, str]]) -> str:
+    """The CSS that hides these groups' containers.
+
+    Parameters
+    ----------
+    hidden : list of tuple
+        `(group, prefix)` pairs, as :func:`simple_view` gives them.
+
+    Returns
+    -------
+    str
+        A `<style>` element; "" for none.
+    """
+    if not hidden:
+        return ""
+    selectors = ",".join(f".st-key-{advanced_box_key(g, p)}" for g, p in hidden)
+    return f"<style>{selectors}{{display:none !important;}}</style>"
+
+
 def _flow(value: Any) -> str:
     """*value* as the one-line YAML a text field holds (`[4, 30, 30]`).
 

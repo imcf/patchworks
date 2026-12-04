@@ -2775,3 +2775,206 @@ def test_the_tunnel_has_a_connection_of_its_own(tmp_path):
     tunnel.close()
     assert closed == ["own 1"]
     httpd.shutdown()
+
+
+def test_simple_mode_rules():
+    """What Simple hides: Advanced-only groups at their defaults."""
+    assert core.FORM_MODES[0] == "Simple"  # the default
+    state = {"compression": "zstd", "tile_shape": "[8, 512, 512]"}
+    assert core.advanced_changes(state, "conversion") == []
+    assert core.advanced_changes(state, "tiling") == ["tile_shape"]
+    # A field not drawn yet holds its default.
+    assert core.advanced_changes({}, "merge") == []
+    # A segmentation's, by its prefix only.
+    state = {"ov": "auto", "s1_ov": "[2, 20, 20]"}
+    assert core.advanced_changes(state, "overlap") == []
+    assert core.advanced_changes(state, "overlap", "s1_") == ["ov"]
+    hidden, kept = core.simple_view(
+        state, [("overlap", ""), ("overlap", "s1_"), ("tiling", "")]
+    )
+    assert hidden == [("overlap", ""), ("tiling", "")]
+    assert kept == [("overlap", "s1_", ["ov"])]
+    style = core.simple_style(hidden)
+    assert ".st-key-advanced_overlap," in style
+    assert ".st-key-advanced_tiling{display:none" in style
+    assert "s1_" not in style
+    assert core.simple_style([]) == ""
+    assert core.advanced_box_key("overlap", "s1_") == "advanced_s1_overlap"
+
+
+def _advanced_boxes(at) -> list[str]:
+    """The keys of the Advanced-only containers the app drew."""
+    keys = []
+
+    def walk(node):
+        for child in getattr(node, "children", {}).values():
+            key = getattr(getattr(child, "proto", None), "id", "")
+            if "-advanced_" in key:
+                keys.append(key.rsplit("-", 1)[1])
+            walk(child)
+
+    walk(at.main)
+    return keys
+
+
+def _simple_hidden(at) -> set[str]:
+    """The keys of the containers Simple's style hides."""
+    style = "".join(h.proto.body for h in at.get("html"))
+    return set(re.findall(r"\.st-key-(advanced_\w+)", style))
+
+
+def _notice(at) -> str:
+    return next(
+        (c.value for c in at.caption if "Simple hides them" in c.value), ""
+    )
+
+
+def _cfg_files(at) -> str:
+    """The configs the form writes, without the run's time stamp."""
+    text = json.dumps(at.session_state["files"], sort_keys=True)
+    return re.sub(r"\d{8}-\d{6}", "<stamp>", text)
+
+
+@pytest.mark.parametrize(
+    "method", ["cellpose", "plantseg", "watershed", "dog", "custom"]
+)
+def test_simple_mode_hides_the_advanced_groups_at_their_defaults(method):
+    """A fresh form's values are the defaults `ADVANCED_ONLY` says, so
+    Simple hides every group it drew, with no notice."""
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    at.button_group[0].set_value(core.RUN_KINDS[1]).run()
+    next(b for b in at.button_group if b.proto.label == "method").set_value(
+        method
+    ).run()
+    if method == "dog":  # the optics show with a PSF
+        at.text_input(key="s0_psf").set_value("/psf.tif").run()
+    assert not at.exception
+    assert at.radio(key="form_mode").value == "Simple"
+    boxes = _advanced_boxes(at)
+    expected = {
+        "cellpose": "cellpose_more",
+        "plantseg": "seeded_more",
+        "watershed": "seeded_more",
+        "dog": "dog_gpu",
+        "custom": "stitching",
+    }[method]
+    assert f"advanced_s0_{expected}" in boxes
+    assert {"advanced_conversion", "advanced_s1_overlap"} <= set(boxes)
+    for group, (_, defaults) in core.ADVANCED_ONLY.items():
+        for prefix in ("", "s0_", "s1_"):
+            assert core.advanced_changes(at.session_state, group, prefix) == []
+    assert _simple_hidden(at) == set(boxes)
+    assert _notice(at) == ""
+    # Advanced: the same containers, none hidden.
+    at.radio(key="form_mode").set_value("Advanced").run()
+    assert _advanced_boxes(at) == boxes
+    assert _simple_hidden(at) == set()
+    # One segmentation's change: that one's group, named by its label.
+    at.text_input(key="s1_ov").set_value("[2, 20, 20]").run()
+    at.radio(key="form_mode").set_value("Simple").run()
+    assert "cyto_labels: overlap (`overlap`)" in _notice(at)
+    assert _simple_hidden(at) == set(boxes) - {"advanced_s1_overlap"}
+
+
+def test_simple_and_advanced_write_the_same_config_and_lose_nothing():
+    pytest.importorskip("paramiko")
+    at = _app(_FakeSSH(), input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    at.text_input(key="lbl").set_value("cells").run()
+    simple = _cfg_files(at)
+    assert simple != "{}"
+    at.radio(key="form_mode").set_value("Advanced").run()
+    assert _cfg_files(at) == simple
+    # Changed in Advanced...
+    at.selectbox(key="compression").set_value("zstd:3")
+    at.text_input(key="tile_shape").set_value("[8, 512, 512]")
+    at.text_input(key="ov").set_value("[2, 20, 20]")
+    at.text_input(key="notify_email").set_value("me@example.org")
+    at.checkbox(key="cpg").uncheck().run()
+    assert not at.exception
+    advanced = _cfg_files(at)
+    cfg = _one_cfg(at)
+    assert cfg["compression"] == "zstd:3" and cfg["cellpose"]["gpu"] is False
+    # ...kept in Simple, which shows them, and back in Advanced.
+    at.radio(key="form_mode").set_value("Simple").run()
+    assert not at.exception
+    assert _cfg_files(at) == advanced
+    notice = _notice(at)
+    for name in ("Conversion (`compression`)", "Tiling (`tile_shape`)"):
+        assert name in notice
+    assert "`overlap`" in notice and "`cp_gpu`" in notice
+    assert "`notify_email`" in notice
+    hidden = _simple_hidden(at)
+    assert "advanced_merge" in hidden and "advanced_stitching" in hidden
+    assert not hidden & {
+        "advanced_conversion",
+        "advanced_tiling",
+        "advanced_overlap",
+        "advanced_cellpose_gpu",
+        "advanced_notifications",
+    }
+    at.radio(key="form_mode").set_value("Advanced").run()
+    assert _cfg_files(at) == advanced
+    assert at.selectbox(key="compression").value == "zstd:3"
+    # Back to the defaults: Simple hides them again.
+    at.selectbox(key="compression").set_value("zstd").run()
+    at.radio(key="form_mode").set_value("Simple").run()
+    assert "advanced_conversion" in _simple_hidden(at)
+    assert "Conversion" not in _notice(at)
+
+
+def test_the_mode_survives_a_dropped_connection():
+    pytest.importorskip("paramiko")
+    ssh = _FakeSSH()
+    at = _app(ssh, input="/x.czi", work_dir="/scratch/run")
+    at.run()
+    at.radio(key="form_mode").set_value("Advanced").run()
+    del at.session_state["ssh_client"]
+    at.run()  # the login screen: no form, no switch
+    assert any("Connect to a cluster" in i.value for i in at.info)
+    at.session_state["ssh_client"] = ssh
+    at.run()
+    assert not at.exception
+    assert at.radio(key="form_mode").value == "Advanced"
+
+
+def test_a_loaded_config_shows_what_simple_would_hide():
+    """A config's own settings are never hidden; a default one's are."""
+    pytest.importorskip("paramiko")
+    import yaml
+
+    plain = core.build_config({**BASE, "method": "cellpose"})
+    tuned = core.build_config(
+        {
+            **BASE,
+            "method": "cellpose",
+            "overlap": "[2, 20, 20]",
+            "compression": "blosc",
+            "normalize": "tile",
+        }
+    )
+    files = {
+        "/home/u/plain.yaml": yaml.safe_dump(plain).encode(),
+        "/home/u/tuned.yaml": yaml.safe_dump(tuned).encode(),
+    }
+    at = _app(_FakeSSH(files=files))
+    at.run()
+    at.text_input(key="load_path").set_value("/home/u/plain.yaml").run()
+    next(b for b in at.button if b.key == "load_file").click().run()
+    assert not at.exception
+    assert _one_cfg(at) == plain
+    assert _notice(at) == ""
+    at.text_input(key="load_path").set_value("/home/u/tuned.yaml").run()
+    next(b for b in at.button if b.key == "load_file").click().run()
+    assert not at.exception
+    assert _one_cfg(at) == tuned  # in Simple, as loaded
+    notice = _notice(at)
+    assert "Conversion (`compression`)" in notice
+    assert "overlap (`overlap`)" in notice and "`normalize`" in notice
+    assert not _simple_hidden(at) & {
+        "advanced_conversion",
+        "advanced_overlap",
+        "advanced_cellpose_more",
+    }

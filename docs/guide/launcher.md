@@ -89,6 +89,21 @@ while connected; **Disconnect** closes it.
    tunnel. The single xy panel is the fast view: side views read every
    plane of their strip.
 
+**Simple or Advanced.** A switch at the top of *1 · Configure* sets how
+much of the form shows. *Simple*, the default, keeps what a first run
+needs (image, work_dir, label name, channel, the method and its main
+settings) and hides the tuning settings that are automatic or off by
+default: *Conversion*, *Tiling*, each segmentation's `overlap`,
+`cellpose.gpu`, extra Cellpose kwargs and `normalize`, the PlantSeg and
+watershed `foreground` and more settings, DoG on the GPU, *Stitching across
+tiles*, the zip and relate SLURM jobs, *Merge and label pyramid*, *Object
+table* and *Notifications*. Hidden settings keep their values and are
+written to the config as they are: the config is the same in both modes,
+and switching back and forth loses nothing. A hidden setting that is not at
+its default (from a template, a past run, or set in Advanced) is shown
+anyway, and a note under the switch names it. *Advanced* shows every
+setting.
+
 Every run ends by zipping the store into one `image.zarr.zip`, unless
 *zip the results* is off.
 
