@@ -1052,6 +1052,38 @@ def _opt_float(label: str, container=st, help=None, key=None):
     return float(text) if text.strip() else None
 
 
+# The Advanced-only groups this run drew, as `(group, prefix)`: Simple hides
+# them once the form is drawn (`core.simple_view`). The script runs anew
+# each time, so this starts empty each run.
+_advanced_drawn: list[tuple[str, str]] = []
+
+
+def advanced_only(group: str, k: str = "", where=st):
+    """A container for a group of fields only Advanced shows.
+
+    The fields are drawn in both modes, so they keep their values and go
+    into the config as they are: Simple only hides the container (its
+    `st-key-` CSS class), and not when a field holds another value than
+    the default.
+
+    Parameters
+    ----------
+    group : str
+        A key of `core.ADVANCED_ONLY`.
+    k : str, optional
+        A multi run's segmentation prefix (`s0_`), for a segmentation's
+        group.
+    where : streamlit container, optional
+        Where to draw it (default the page, or the `with` block).
+
+    Returns
+    -------
+    streamlit container
+    """
+    _advanced_drawn.append((group, k))
+    return where.container(key=core.advanced_box_key(group, k))
+
+
 def image_form() -> dict:
     """Where the image is, where results go, and how it is converted."""
     v: dict = {}
@@ -1086,7 +1118,10 @@ def image_form() -> dict:
         )
     if v["work_dir"]:
         channels_view(v["work_dir"])
-    with st.expander("Conversion", icon=":material/transform:"):
+    with (
+        advanced_only("conversion"),
+        st.expander("Conversion", icon=":material/transform:"),
+    ):
         c1, c2, c3, c4 = st.columns(4)
         v["reuse_pyramid"] = c1.checkbox(
             "reuse_pyramid", **_init("reuse_pyramid", value=False)
@@ -1316,7 +1351,10 @@ def tiling_form() -> dict:
 def outputs_form() -> dict:
     """Merging, the label pyramid, the object table and mail."""
     v: dict = {}
-    with st.expander("Merge and label pyramid", icon=":material/join:"):
+    with (
+        advanced_only("merge"),
+        st.expander("Merge and label pyramid", icon=":material/join:"),
+    ):
         st.caption("How tiles are stitched is set per segmentation.")
         v["sequential_labels"] = st.checkbox(
             "sequential_labels", **_init("sequential_labels", value=True)
@@ -1342,7 +1380,10 @@ def outputs_form() -> dict:
             "merge_workers (blank = auto)", **_init("merge_workers", value="")
         )
         v["merge_workers"] = int(workers) if workers.strip() else None
-    with st.expander("Object table", icon=":material/table:"):
+    with (
+        advanced_only("object_table"),
+        st.expander("Object table", icon=":material/table:"),
+    ):
         c1, c2 = st.columns(2)
         v["object_table"] = c1.checkbox(
             "object table (for `patchworks review`)",
@@ -1355,7 +1396,10 @@ def outputs_form() -> dict:
         v["table_channels"] = [
             int(c) for c in chans.replace(" ", "").split(",") if c
         ]
-    with st.expander("Notifications", icon=":material/mail:"):
+    with (
+        advanced_only("notifications"),
+        st.expander("Notifications", icon=":material/mail:"),
+    ):
         c1, c2 = st.columns(2)
         v["notify_email"] = c1.text_input(
             "notify_email", **_init("notify_email", value="")
@@ -1612,10 +1656,11 @@ def segmentation_form(
         "nuclei_channel (blank = none)", **_init(f"{k}nuc", value="")
     )
     v["nuclei_channel"] = int(nuc) if nuc.strip() else None
-    v["overlap"] = c4.text_input(
-        "overlap",
-        **_init(f"{k}ov", value="auto"),
-    )
+    with advanced_only("overlap", k, c4):
+        v["overlap"] = st.text_input(
+            "overlap",
+            **_init(f"{k}ov", value="auto"),
+        )
 
     st.divider()
     v["method"] = (
@@ -1651,24 +1696,26 @@ def segmentation_form(
         v["cp_do_3d"] = c3.checkbox(
             "cellpose.do_3D", **_init(f"{k}cp3", value=True)
         )
-        v["cp_gpu"] = c4.checkbox(
-            "cellpose.gpu", **_init(f"{k}cpg", value=True)
-        )
-        v["cp_extra_kwargs"] = st.text_area(
-            "extra cellpose kwargs (YAML mapping)",
-            height=68,
-            **_init(f"{k}cpx", value=""),
-        )
-        v["normalize"] = st.radio(
-            "normalize",
-            ["image", "tile"],
-            horizontal=True,
-            format_func=lambda n: {
-                "image": "one intensity range for the whole image",
-                "tile": "each tile its own (uneven staining)",
-            }[n],
-            **_init(f"{k}norm"),
-        )
+        with advanced_only("cellpose_gpu", k, c4):
+            v["cp_gpu"] = st.checkbox(
+                "cellpose.gpu", **_init(f"{k}cpg", value=True)
+            )
+        with advanced_only("cellpose_more", k):
+            v["cp_extra_kwargs"] = st.text_area(
+                "extra cellpose kwargs (YAML mapping)",
+                height=68,
+                **_init(f"{k}cpx", value=""),
+            )
+            v["normalize"] = st.radio(
+                "normalize",
+                ["image", "tile"],
+                horizontal=True,
+                format_func=lambda n: {
+                    "image": "one intensity range for the whole image",
+                    "tile": "each tile its own (uneven staining)",
+                }[n],
+                **_init(f"{k}norm"),
+            )
     elif v["method"] in core.SEEDED:
         plantseg_form(v, k, others or [])
     elif v["method"] == "dog":
@@ -1687,9 +1734,10 @@ def segmentation_form(
             ["px", "um"],
             **_init(f"{k}du"),
         )
-        v["dog_use_gpu"] = st.checkbox(
-            "blur/label on GPU (cupy)", **_init(f"{k}dg", value=False)
-        )
+        with advanced_only("dog_gpu", k):
+            v["dog_use_gpu"] = st.checkbox(
+                "blur/label on GPU (cupy)", **_init(f"{k}dg", value=False)
+            )
         v["dog_psf"] = remote_path(
             "deconvolution PSF (blank = no deconvolution)", f"{k}psf"
         )
@@ -1723,25 +1771,26 @@ def segmentation_form(
             **_init(f"{k}ck", value=""),
         )
 
-    st.divider()
-    st.markdown("**Stitching across tiles**")
     # PlantSeg and the watershed give every voxel to a cell, so cells touch
     # at every seam: they need iou. The key carries that, so the default
     # follows the method when it changes.
     fills = core.fills_space(v)
-    c1, c2, _ = st.columns([1, 1, 2])
-    v["stitch"] = c1.selectbox(
-        "stitch",
-        ["touch", "iou"],
-        **_init(f"{k}stitch_{fills}", index=1 if fills else 0),
-    )
-    if v["stitch"] == "iou":
-        v["iou_threshold"] = c2.number_input(
-            "iou_threshold",
-            min_value=0.05,
-            max_value=1.0,
-            **_init(f"{k}iou", value=0.5),
+    with advanced_only("stitching", k):
+        st.divider()
+        st.markdown("**Stitching across tiles**")
+        c1, c2, _ = st.columns([1, 1, 2])
+        v["stitch"] = c1.selectbox(
+            "stitch",
+            ["touch", "iou"],
+            **_init(f"{k}stitch_{fills}", index=1 if fills else 0),
         )
+        if v["stitch"] == "iou":
+            v["iou_threshold"] = c2.number_input(
+                "iou_threshold",
+                min_value=0.05,
+                max_value=1.0,
+                **_init(f"{k}iou", value=0.5),
+            )
 
     st.divider()
     st.markdown("**Clean-up**")
@@ -1869,17 +1918,18 @@ def plantseg_form(v: dict, k: str, others: list[str]) -> None:
             help="blank: up to the walls",
             key=f"{k}rad",
         )
-    c1, c2 = st.columns([1, 3])
-    v["foreground"] = c1.selectbox(
-        "foreground",
-        ["otsu", "none"],
-        **_init(f"{k}fg"),
-    )
-    v["extra_kwargs"] = c2.text_area(
-        "more settings (YAML mapping)",
-        height=68,
-        **_init(f"{k}px", value=""),
-    )
+    with advanced_only("seeded_more", k):
+        c1, c2 = st.columns([1, 3])
+        v["foreground"] = c1.selectbox(
+            "foreground",
+            ["otsu", "none"],
+            **_init(f"{k}fg"),
+        )
+        v["extra_kwargs"] = c2.text_area(
+            "more settings (YAML mapping)",
+            height=68,
+            **_init(f"{k}px", value=""),
+        )
 
 
 DEFAULT_LABELS = ["nuclei_labels", "cyto_labels", "cilia_labels"]
@@ -1934,8 +1984,9 @@ def jobs_form(single: bool) -> tuple[dict, dict]:
         "as", ["zip", "iso"], disabled=not zipped, **_init("bundle_format")
     )
     what = "zip" if single else "relate and zip"
-    with st.expander(
-        f"{what.capitalize()} jobs (SLURM)", icon=":material/dns:"
+    with (
+        advanced_only("end_jobs"),
+        st.expander(f"{what.capitalize()} jobs (SLURM)", icon=":material/dns:"),
     ):
         info = cluster_info()
         c1, c2, c3, c4, c5 = st.columns(5)
@@ -2115,6 +2166,40 @@ def relations_form(labels: list[str]) -> tuple[list[dict], dict]:
             }
         }
     return relations, review
+
+
+def simple_view(notice) -> None:
+    """Hide the Advanced-only groups drawn, unless they hold changes.
+
+    A group whose fields hold another value than the default (from a
+    template, a past run, or set in Advanced) stays in sight, and *notice*
+    says which, so Simple never hides a setting that changes the run.
+
+    Parameters
+    ----------
+    notice : streamlit container
+        Where to say what is shown anyway (under the mode switch).
+    """
+    hidden, kept = core.simple_view(st.session_state, _advanced_drawn)
+    style = core.simple_style(hidden)
+    if style:
+        st.html(style)
+    if kept:
+        parts = []
+        for group, k, keys in kept:
+            title = core.ADVANCED_ONLY[group][0]
+            where = ""
+            if k:
+                i = int(k[1:-1])
+                where = f"{st.session_state.get(f'{k}lbl') or i + 1}: "
+            names = ", ".join(f"`{SHORT_KEYS.get(key, key)}`" for key in keys)
+            parts.append(f"{where}{title} ({names})")
+        notice.caption(
+            ":material/visibility: Shown although Simple hides them, as "
+            "they are not at their defaults: "
+            + "; ".join(parts)
+            + ". **Advanced** shows every setting."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -4457,6 +4542,12 @@ with st.sidebar:
 
 st.title(":material/grid_view: patchworks launcher")
 
+# Simple or Advanced, kept while the page is away (no connection yet, or
+# lost): set here, a widget's value survives the runs that do not draw it.
+st.session_state["form_mode"] = st.session_state.get(
+    "form_mode", core.FORM_MODES[0]
+)
+
 client = get_client()
 if client is None:
     st.info(
@@ -4482,6 +4573,16 @@ tab_config, tab_launch, tab_jobs = st.tabs(
 )
 
 with tab_config:
+    st.radio(
+        "settings",
+        core.FORM_MODES,
+        horizontal=True,
+        key="form_mode",
+        help=HELP["form_mode"],
+    )
+    # Filled once the form is drawn: what Simple shows although it is
+    # Advanced-only.
+    simple_notice = st.empty()
     with st.expander(
         "Start from a template or a past run", icon=":material/history:"
     ):
@@ -4507,9 +4608,12 @@ with tab_config:
         "The image to segment, and where every result goes.",
     ):
         shared = image_form()
-    with section(
-        ":material/grid_on: Tiling",
-        "How the image is cut into tiles for the GPU jobs.",
+    with (
+        advanced_only("tiling"),
+        section(
+            ":material/grid_on: Tiling",
+            "How the image is cut into tiles for the GPU jobs.",
+        ),
     ):
         shared |= tiling_form()
 
@@ -4531,6 +4635,9 @@ with tab_config:
     with section(":material/output: Outputs"):
         relate, bundle = jobs_form(single)
         shared |= outputs_form()
+
+    if st.session_state["form_mode"] == core.FORM_MODES[0]:
+        simple_view(simple_notice)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     files: dict = {}
@@ -4678,13 +4785,13 @@ with tab_launch:
                         st.caption(
                             f":material/memory: tiles sized for the segment "
                             f"GPU, {gpu}: gpu_memory_gb {gb} (set it in "
-                            "Tiling to override)"
+                            "Tiling, in Advanced, to override)"
                         )
                     else:
                         st.warning(
                             f'tile_shape "auto" will be sized for an 8 GB GPU '
-                            f"({gpu}): set gpu_memory_gb in Tiling to the "
-                            "segment GPU's memory for larger tiles.",
+                            f"({gpu}): set gpu_memory_gb in Tiling (Advanced) "
+                            "to the segment GPU's memory for larger tiles.",
                             icon=":material/memory:",
                         )
                 if "mem_mb" in overrides.get("segment", {}):
