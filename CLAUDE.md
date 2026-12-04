@@ -9,7 +9,7 @@
   chore 🔧. `cliff.toml` builds the release changelog from them.
 - Before every commit, run Ruff on what changed:
   `ruff format <files>` then `ruff check <files>` (the version CI pins,
-  see `.github/workflows/lint.yml`), and `mypy` for `src/`.
+  see `.github/workflows/lint.yml`), and `ty check` for `src/`.
 
 ## Backticks
 

@@ -985,7 +985,7 @@ def serve(
     own = start_viewer(state)
     viewer = NEUROGLANCER
     if own is not None:
-        handler.func.upstream = own[0]  # type: ignore[attr-defined]
+        handler.func.upstream = own[0]  # ty: ignore[missing-attribute]
         viewer = f"http://localhost:{local}{own[1]}"
     print(
         SERVE_TAG,
