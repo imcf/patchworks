@@ -3042,3 +3042,14 @@ def test_merged_labels_are_written_for_viewers(
     assert not is_stale(path) and len(read_columns(path)["label"]) == 2
     entries = read_ngff_attr(group.attrs, "image-label")["properties"]
     assert [e["label-value"] for e in entries] == [1, 2]
+
+
+def test_run_multi_rebuilds_the_labels_list_after_the_merges():
+    """The concurrent merges each read-modify-write the `labels` list of the
+    one image.zarr, so one name can be lost; the driver rebuilds the list from
+    the label images on disk once they have all finished, even if one failed."""
+    src = (_workflow_dir() / "scripts" / "run_multi.py").read_text()
+    call = src.index("rebuild_labels_list(image_store)")
+    assert src.index("status = run_after(") < call
+    # before the exit taken when a config failed, so its siblings' names count
+    assert call < src.index("skipping relations")
