@@ -2134,7 +2134,11 @@ def main() -> None:
                 flush=True,
             )
             shutil.rmtree(run)
-    from _pw import clear_preparation, stale_preparation
+    from _pw import (
+        clear_preparation,
+        finished_with_other_settings,
+        stale_preparation,
+    )
 
     # Prepared with other settings (Snakemake does not prepare again when a
     # config changes): prepare again, or 2-D tiles get segmented in 3-D.
@@ -2159,6 +2163,21 @@ def main() -> None:
                 flush=True,
             )
             clear_preparation(cfg)
+    # A finished run is not redone when the config changed since: warn, on
+    # every launch (dry runs too). Deleting the label group is enough: the
+    # run directory of labels missing from the store is cleared above.
+    for cfg in seg_cfgs:
+        changed = finished_with_other_settings({**cfg, **(pinned or {})})
+        if changed:
+            run = Path(cfg["work_dir"]) / cfg["label_name"]
+            print(
+                f"[run_multi] {cfg['label_name']}: finished with other "
+                f"settings ({'; '.join(changed)}); its labels were NOT "
+                f"redone. To segment again, delete the label group "
+                f"{Path(image_store) / 'labels' / cfg['label_name']} (the "
+                f"next run then clears {run})",
+                flush=True,
+            )
     problems = relation_problems(
         multi_cfg.get("relations") or [], seg_cfgs, image_store
     )
@@ -2185,6 +2204,15 @@ def main() -> None:
     failed = [name for name, st in status if st != "ok"]
     for name, st in status:
         print(f"[run_multi] {name}: {st}", flush=True)
+    # The merges registered their labels into one store at the same time,
+    # and two finishing together can lose a name from the `labels` list.
+    # Rebuilt here, before the exit of a failed run, so the names of the
+    # merges that did succeed are kept.
+    if not args.dry_run and Path(image_store).exists():
+        from patchworks.plugins.ome_zarr import rebuild_labels_list
+
+        rebuild_labels_list(image_store)
+
     if failed:
         print(
             f"[run_multi] ERROR: {len(failed)} config(s) failed: "

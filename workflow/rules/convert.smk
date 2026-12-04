@@ -15,7 +15,7 @@ rule convert:
 # config.
 rule occupancy:
     input:
-        IMAGE_OK,
+        ancient(IMAGE_OK),
     output:
         OCCUPANCY_OK,
     resources:
