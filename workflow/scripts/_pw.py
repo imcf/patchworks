@@ -1358,6 +1358,71 @@ def parts_path(work_dir, label_name):
     return str(Path(work_dir) / label_name / "parts")
 
 
+def halos_needed(cfg, in_place, target_attrs):
+    """Tell whether the merge about to run reads the halo files.
+
+    Not when the stitching is not IoU, nor when an in-place merge already
+    finished (its state is `done`: the merge only returns its count). Such a
+    rerun happens when a job was killed inside `finish()`, after the halos
+    were removed.
+
+    Parameters
+    ----------
+    cfg : dict
+        The run's config (`stitch` is read).
+    in_place : bool
+        Whether the merge rewrites the segmented store itself.
+    target_attrs : dict
+        The attributes of the array the in-place merge writes to.
+
+    Returns
+    -------
+    bool
+    """
+    if cfg.get("stitch", "touch") != "iou":
+        return False
+    return not (
+        in_place and target_attrs.get("patchworks_merge_state") == "done"
+    )
+
+
+def check_halos(halo_dir, label_counts):
+    """Refuse an IoU merge whose halo files are gone.
+
+    `merge_tile_labels` reads a missing halo file as "no halo" and falls back
+    to the IoU of the two boundary slices: a different, worse stitching than
+    the one the segment jobs prepared, and no message. Every tile with labels
+    wrote its file (tiles without any need none), so a missing one means the
+    halos were removed after the segmentation.
+
+    Parameters
+    ----------
+    halo_dir : str or Path
+        The directory of `<index>.npz` halo files (see `halo_path`).
+    label_counts : dict
+        The number of labels of each tile, by tile index.
+
+    Raises
+    ------
+    RuntimeError
+        When a tile with labels has no halo file.
+    """
+    missing = sorted(
+        int(i)
+        for i, n in label_counts.items()
+        if n > 0 and not (Path(halo_dir) / f"{int(i)}.npz").exists()
+    )
+    if missing:
+        raise RuntimeError(
+            f"stitch: iou needs the halo files the segment jobs wrote to "
+            f"{halo_dir}, but {len(missing)} tile(s) with labels have none "
+            f"(first: {missing[:5]}). They were removed or never written, and "
+            "merging without them would stitch differently from the first "
+            "attempt. Segment again to write them, or set `stitch: touch` to "
+            "merge without halos."
+        )
+
+
 def halo_path(work_dir, label_name):
     """Where segment jobs keep halo strips for `stitch: iou`.
 

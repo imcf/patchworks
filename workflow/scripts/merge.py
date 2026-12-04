@@ -36,7 +36,9 @@ from patchworks.plugins.ome_zarr import (
 )
 
 from _pw import (
+    check_halos,
     halo_path,
+    halos_needed,
     load_tiles_json,
     merge_connectivity,
     parts_path,
@@ -199,12 +201,18 @@ def finish(group, record=None, objects=None) -> None:
     """
     write_seam_report(group, record)
     write_object_table(group, objects or {})
-    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
     if not in_place:
         # The scratch store and its marker go together, and the store goes
         # whole: renamed away first, so a stop during the (long) deletion
         # never leaves a half-deleted stage for a rerun to merge again.
         remove_stage(stage_path(work_dir, label_name))
+    # The tiles' files (sums, halos) go after the stage: a rerun of a merge
+    # killed before here (the stage still there) merges again and must find
+    # them, or it would not fuse the object table and the size filter, nor
+    # stitch with the halos, as the first attempt did. One killed after the
+    # stage is gone takes the finish-only path above, which reads none.
+    shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
+    shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
     print(f"[patchworks] labels written to {group}")
     open(snakemake.output[0], "w").close()  # noqa: F821
 
@@ -329,6 +337,10 @@ shard_in_merge = (
     and (fused or not (min_voxels or max_voxels))
 )
 
+if halos_needed(cfg, in_place, dict(staged.attrs)):
+    # A missing halo file would silently degrade the stitching.
+    check_halos(halo_path(work_dir, label_name), label_counts)
+
 _, n_objects = merge_tile_labels(
     target_path,
     write_to=label_group if not in_place else target_path,
@@ -354,7 +366,6 @@ _, n_objects = merge_tile_labels(
     max_voxels=max_voxels if fused else None,
     objects_out=objects,
 )
-shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
 
 # The size filter judges whole objects, never one tile's fragment, and runs
 # before the pyramid so every level reflects it.
