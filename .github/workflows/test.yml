@@ -9,6 +9,7 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -17,16 +18,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
+          activate-environment: true
+          enable-cache: true
 
       - name: Install
-        run: pip install -e ".[dev]"
+        # The launcher's own requirements too: without them its tests skip.
+        run: uv pip install -e ".[dev]" -r workflow/launcher/requirements.txt
 
       - name: pytest
-        run: pytest -q
+        run: pytest -q --ignore tests/test_launcher.py -o faulthandler_timeout=600
+
+      # Its own process: the launcher's Streamlit app tests keep threads and
+      # modules that nothing else in the suite should inherit.
+      - name: pytest (launcher)
+        run: pytest -q tests/test_launcher.py -o faulthandler_timeout=600
 
       - name: docstring examples
         run: pytest -q --doctest-modules src
@@ -35,6 +43,7 @@ jobs:
     # Green on macOS and Windows since 2026-10-07: a failure there now fails
     # the build like any other.
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -42,16 +51,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-          cache: pip
+          activate-environment: true
+          enable-cache: true
 
       - name: Install
-        run: pip install -e ".[dev]"
+        # The launcher's own requirements too: without them its tests skip.
+        run: uv pip install -e ".[dev]" -r workflow/launcher/requirements.txt
 
       - name: pytest
-        run: pytest -q
+        run: pytest -q --ignore tests/test_launcher.py -o faulthandler_timeout=600
+
+      - name: pytest (launcher)
+        run: pytest -q tests/test_launcher.py -o faulthandler_timeout=600
 
   minimum-versions:
     # The pyproject floors are only true if something runs on them.
@@ -59,13 +73,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.11"
-          cache: pip
+          activate-environment: true
+          enable-cache: true
 
       - name: Install at the declared minimums
-        run: pip install -e ".[dev]" -c .github/min-versions.txt
+        run: uv pip install -e ".[dev]" -c .github/min-versions.txt
 
       - name: pytest
         run: pytest -q
@@ -82,22 +97,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-          cache: pip
+          activate-environment: true
+          enable-cache: true
 
       - name: Benchmark the pull request
         run: |
           cp -r benchmarks "$RUNNER_TEMP/bench"
-          pip install -e .
+          uv pip install -e .
           python "$RUNNER_TEMP/bench/bench.py" "$RUNNER_TEMP/head.json"
 
       - name: Benchmark the base branch
         run: |
           git worktree add "$RUNNER_TEMP/base" "origin/${{ github.base_ref }}"
-          python -m venv "$RUNNER_TEMP/venv-base"
-          "$RUNNER_TEMP/venv-base/bin/pip" install "$RUNNER_TEMP/base"
+          uv venv "$RUNNER_TEMP/venv-base"
+          uv pip install --python "$RUNNER_TEMP/venv-base" "$RUNNER_TEMP/base"
           "$RUNNER_TEMP/venv-base/bin/python" "$RUNNER_TEMP/bench/bench.py" \
             "$RUNNER_TEMP/base.json"
 
