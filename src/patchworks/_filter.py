@@ -392,12 +392,19 @@ def filter_labels(
         calibrated, else voxels).
     out : str, optional
         The new label image's name (default `<name>_filtered`); one of
-        that name is overwritten.
+        that name is overwritten. It cannot be *name* itself.
 
     Returns
     -------
     tuple
         `(out, kept, dropped)`.
+
+    Raises
+    ------
+    ValueError
+        If *out* is *name*: the result is computed lazily from `labels/<name>`
+        while writing it replaces that group, so the source would be deleted
+        before it is read. Nothing is written.
     """
 
     from ._io import open_group_any
@@ -405,6 +412,14 @@ def filter_labels(
     from ._tables import _level0, read_columns, table_meta, write_table
     from .plugins.ome_zarr import write_labels
 
+    out = out or f"{name}_filtered"
+    # write_labels deletes labels/<out> before the lazy filter reads
+    # labels/<name>; with the same name that erases the source.
+    if out == name:
+        raise ValueError(
+            f"out is the label image being filtered ({name!r}): writing it "
+            "would delete the source before it is read; give another name"
+        )
     group_path = _group(store, name)
     cols = read_columns(group_path)
     volumes, unit = _volumes(cols)
@@ -424,7 +439,6 @@ def filter_labels(
     lut[labels[keep]] = np.arange(1, int(keep.sum()) + 1, dtype=lut.dtype)
     filtered = level0.map_blocks(lambda b: lut[b], dtype=level0.dtype)
 
-    out = out or f"{name}_filtered"
     prov = dict(dict(group.attrs).get(PROVENANCE_KEY) or {})
     settings = prov.get("settings") or {}
     prov["filter"] = {

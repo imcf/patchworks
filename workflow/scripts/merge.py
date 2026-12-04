@@ -42,7 +42,9 @@ from _pw import (
     load_tiles_json,
     merge_connectivity,
     parts_path,
+    remove_stage,
     stage_path,
+    stage_trash_path,
     start_log,
 )
 
@@ -200,10 +202,10 @@ def finish(group, record=None, objects=None) -> None:
     write_seam_report(group, record)
     write_object_table(group, objects or {})
     if not in_place:
-        # The scratch store and its marker go together, or a rerun would
-        # segment into a store that no longer exists.
-        shutil.rmtree(stage_path(work_dir, label_name), ignore_errors=True)
-        Path(f"{stage_path(work_dir, label_name)}.done").unlink(missing_ok=True)
+        # The scratch store and its marker go together, and the store goes
+        # whole: renamed away first, so a stop during the (long) deletion
+        # never leaves a half-deleted stage for a rerun to merge again.
+        remove_stage(stage_path(work_dir, label_name))
     # The tiles' files (sums, halos) go after the stage: a rerun of a merge
     # killed before here (the stage still there) merges again and must find
     # them, or it would not fuse the object table and the size filter, nor
@@ -215,9 +217,16 @@ def finish(group, record=None, objects=None) -> None:
     open(snakemake.output[0], "w").close()  # noqa: F821
 
 
+# A stage removal stopped part-way (remove_stage) left its trash: delete it.
+if not in_place:
+    shutil.rmtree(
+        stage_trash_path(stage_path(work_dir, label_name)), ignore_errors=True
+    )
+
 # A merge stopped after removing the scratch store (before this order was
-# fixed): its labels are written if their pyramid is; finish the rest. If not,
-# the segmented tiles are gone and only redoing the segmentation helps.
+# fixed, or while deleting it): its labels are written if their pyramid is;
+# finish the rest. If not, the segmented tiles are gone and only redoing the
+# segmentation helps.
 if not in_place and not Path(target_path).exists():
     if _finished(label_group):
         print(

@@ -166,6 +166,29 @@ def _workflow_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "workflow"
 
 
+def test_rules_after_convert_take_the_image_marker_as_ancient():
+    """Rewriting the store's root file must not rerun prepare.
+
+    The marker is `image.zarr/zarr.json`, which `fix-metadata`, label
+    registration and the like rewrite. With `rerun-triggers: mtime` (the
+    SLURM profile) a plain input made the next launch see the image newer
+    than `tiles.json` and rerun prepare -> segment -> merge, and an in-place
+    prepare deletes the finished labels first. Only `convert` produces it.
+    """
+    rules = _workflow_dir() / "rules"
+    convert = (rules / "convert.smk").read_text()
+    segment = (rules / "segment.smk").read_text()
+    # convert's own output stays the bare marker.
+    assert "output:\n        IMAGE_OK," in convert
+    # Every other use is an input, and none may be a plain one.
+    for text in (convert, segment):
+        assert text.count("IMAGE_OK") == text.count("ancient(IMAGE_OK)") + (
+            1 if text is convert else 0
+        )
+    assert "ancient(IMAGE_OK)" in convert  # occupancy
+    assert segment.count("ancient(IMAGE_OK)") == 2  # prepare, segment
+
+
 def test_occupancy_is_a_submitted_rule_not_a_localrule():
     """The occupancy build must never run on the submit host.
 
@@ -2375,9 +2398,10 @@ def test_the_snakefile_validates_in_the_main_process_only():
     assert "    validate_config(config)" in snakefile
 
 
-def _run_merge(tmp_path, *, finished: bool):
+def _run_merge(tmp_path, *, finished: bool, trash: bool = False):
     """merge.py run as Snakemake would, after an earlier attempt removed its
-    stage store: with the labels registered (finished) or not."""
+    stage store: with the labels registered (finished) or not, and with
+    *trash* the half-deleted store that attempt was stopped deleting."""
     import json
     import runpy
     import sys
@@ -2421,6 +2445,8 @@ def _run_merge(tmp_path, *, finished: bool):
         )
     )
     (run / "seg" / "0.done").write_text(json.dumps({"counts": {"0": 2}}))
+    if trash:
+        (run / "stage.zarr.deleting" / "staged" / "c").mkdir(parents=True)
     out = run / "labels.done"
     snake = SimpleNamespace(
         config={"work_dir": str(work), "label_name": "cells", "level": 0},
@@ -2452,6 +2478,31 @@ def test_merge_finishes_what_an_earlier_attempt_left(tmp_path):
     out, run = _run_merge(tmp_path, finished=True)
     assert out.exists()
     assert (run / "seams.json").exists()
+
+
+def test_merge_stopped_deleting_its_stage_finishes_and_clears_it(tmp_path):
+    """Killed while deleting the stage store: the store was renamed away
+    first, so the rerun finishes the finished labels (never merges them
+    again from a half-deleted store) and deletes the leftover."""
+    out, run = _run_merge(tmp_path, finished=True, trash=True)
+    assert out.exists()
+    assert not (run / "stage.zarr.deleting").exists()
+    assert not (run / "stage.zarr").exists()
+
+
+def test_merge_removes_its_stage_whole():
+    """The stage store goes in one rename (`remove_stage`), never by a
+    long `rmtree` a kill can stop half-way: a half-deleted `stage.zarr`
+    would make the rerun delete the finished labels and merge again from
+    it, its lost chunks read as 0. The leftover is cleared before the rerun
+    decides from whether the store exists."""
+    src = (_workflow_dir() / "scripts" / "merge.py").read_text()
+    finish = src.split("def finish(")[1].split("\ndef ")[0]
+    finish = finish.split("\n# ")[0]
+    assert "remove_stage(stage_path(work_dir, label_name))" in finish
+    assert "shutil.rmtree(stage_path(" not in src
+    cleared = src.index("stage_trash_path(stage_path(")
+    assert cleared < src.index("if not in_place and not Path(target_path)")
 
 
 def test_merge_without_its_tiles_or_labels_says_what_to_delete(tmp_path):
@@ -2991,6 +3042,17 @@ def test_merged_labels_are_written_for_viewers(
     assert not is_stale(path) and len(read_columns(path)["label"]) == 2
     entries = read_ngff_attr(group.attrs, "image-label")["properties"]
     assert [e["label-value"] for e in entries] == [1, 2]
+
+
+def test_run_multi_rebuilds_the_labels_list_after_the_merges():
+    """The concurrent merges each read-modify-write the `labels` list of the
+    one image.zarr, so one name can be lost; the driver rebuilds the list from
+    the label images on disk once they have all finished, even if one failed."""
+    src = (_workflow_dir() / "scripts" / "run_multi.py").read_text()
+    call = src.index("rebuild_labels_list(image_store)")
+    assert src.index("status = run_after(") < call
+    # before the exit taken when a config failed, so its siblings' names count
+    assert call < src.index("skipping relations")
 
 
 def test_merge_keeps_the_halos_until_the_run_is_complete():

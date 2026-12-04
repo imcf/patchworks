@@ -822,6 +822,80 @@ def test_a_finished_run_is_left_alone(tmp_path):
     assert stale_preparation({**cfg, "overlap": 32}) == []
 
 
+def test_a_finished_run_with_other_settings_is_reported(tmp_path):
+    """A segmentation run to the end on the wrong channel, then the config
+    fixed: nothing was redone and nothing said. The finished run is still
+    left alone, but the changed settings are listed so the launch can warn."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256], finished=True)
+    assert finished_with_other_settings(cfg) == []  # same settings
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == ["channel: 0 -> 1"]
+    assert stale_preparation(now) == []  # still not redone on its own
+
+
+def test_a_finished_run_is_not_reported_for_what_is_no_setting(tmp_path):
+    """An automatic tile_shape was the sizer's choice, and a key the run did
+    not record may be a default added since: neither is a change. A real
+    channel change, or another explicit tile_shape, still is."""
+    import json
+
+    from _pw import finished_with_other_settings
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    run = _prepared_run(
+        tmp_path, {**cfg, "tile_shape": [16, 256, 256]}, [16, 256, 256], True
+    )
+    auto = {**cfg, "tile_shape": "auto"}
+    assert finished_with_other_settings(auto) == []
+    assert finished_with_other_settings({**cfg, "tile_shape": None}) == []
+    (changed,) = finished_with_other_settings(
+        {**cfg, "tile_shape": [8, 64, 64]}
+    )
+    assert changed.startswith("tile_shape:")
+    assert finished_with_other_settings({**auto, "channel": 1}) == [
+        "channel: 0 -> 1"
+    ]
+    manifest = json.loads((run / "tiles.json").read_text())
+    del manifest["settings"]["overlap"]
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings({**auto, "overlap": 99}) == []
+    # A setting a later version no longer records is not "changed to None".
+    manifest["settings"]["retired_setting"] = 3
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings(auto) == []
+
+
+def test_an_unfinished_run_is_not_reported_as_finished(tmp_path):
+    """An unfinished run with other settings is prepared again
+    (`stale_preparation`); the finished-run warning stays silent."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256])
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == []
+    assert stale_preparation(now) == ["channel: 0 -> 1"]
+    # No tiles.json at all (never prepared): nothing to compare.
+    assert finished_with_other_settings({**cfg, "label_name": "none"}) == []
+
+
+def test_the_launchers_warn_about_a_finished_run():
+    """The Snakefile and run_multi both call the helper, outside the
+    dry-run branch of the stale-preparation handling (dry runs warn too)."""
+    from pathlib import Path
+
+    wf = Path(__file__).resolve().parents[1] / "workflow"
+    snakefile = (wf / "Snakefile").read_text()
+    multi = (wf / "scripts" / "run_multi.py").read_text()
+    assert "finished_with_other_settings(config)" in snakefile
+    assert "NOT redone" in snakefile
+    assert "finished_with_other_settings(" in multi
+    assert "NOT " in multi
+
+
 def test_tiles_from_before_the_settings_were_recorded(tmp_path):
     """A tiles.json without its settings (every run so far): one-plane
     tiles under 3-D Cellpose, or an explicit tile_shape other than its
@@ -835,3 +909,119 @@ def test_tiles_from_before_the_settings_were_recorded(tmp_path):
     assert preparation_changes(old, {"tile_shape": [126, 468, 468]})
     assert not preparation_changes(old, {"tile_shape": "auto"})
     assert not preparation_changes({"tile_shape": [126, 468, 468]}, cfg3d)
+
+
+def _stage(tmp_path):
+    """A small stage store with a few chunk files, and its marker.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The folder to make it in.
+
+    Returns
+    -------
+    Path
+        The stage store.
+    """
+    stage = tmp_path / "stage.zarr"
+    for i in range(4):
+        chunk = stage / "staged" / "c" / str(i)
+        chunk.parent.mkdir(parents=True, exist_ok=True)
+        chunk.write_bytes(b"x")
+    (stage / "zarr.json").write_text("{}")
+    (tmp_path / "stage.zarr.done").touch()
+    return stage
+
+
+def test_remove_stage_removes_the_store_and_its_marker(tmp_path):
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+
+    remove_stage(stage)
+
+    assert not stage.exists()
+    assert not (tmp_path / "stage.zarr.done").exists()
+    assert not Path(stage_trash_path(stage)).exists()
+
+
+def test_remove_stage_stopped_mid_deletion_leaves_no_stage(
+    tmp_path, monkeypatch
+):
+    """A merge killed while deleting its stage store (minutes on a parallel
+
+    filesystem) must not leave a half-deleted `stage.zarr`: the rerun would
+    take it for the segmented tiles, delete the finished labels and merge
+    again, the lost chunks read as 0 -- whole tiles gone, silently.
+    """
+    import shutil
+
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    real_rmtree = shutil.rmtree
+
+    def killed(path, *args, **kwargs):
+        if not Path(path).exists():
+            return
+        # Part of the tree goes, then the job is killed.
+        Path(path, "staged", "c", "0").unlink()
+        raise KeyboardInterrupt("killed")
+
+    monkeypatch.setattr(shutil, "rmtree", killed)
+    try:
+        remove_stage(stage)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+
+    assert not stage.exists()
+    assert not (tmp_path / "stage.zarr.done").exists()
+    # What is left is the trash, which the next merge deletes first.
+    assert Path(stage_trash_path(stage)).exists()
+    remove_stage(stage)
+    assert not Path(stage_trash_path(stage)).exists()
+
+
+def test_remove_stage_replaces_an_earlier_removals_trash(tmp_path):
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    trash = Path(stage_trash_path(stage))
+    (trash / "staged").mkdir(parents=True)
+
+    remove_stage(stage)
+
+    assert not stage.exists()
+    assert not trash.exists()
+
+
+def test_remove_stage_stopped_before_its_marker_goes(tmp_path, monkeypatch):
+    """Killed between the rename and the marker's removal: no stage store,
+    and the marker still there, never a whole store without its marker,
+    which Snakemake could take for an unprepared run. Called again (the
+    rerun's finish-only path), it removes the rest."""
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    marker = tmp_path / "stage.zarr.done"
+    real_unlink = Path.unlink
+
+    def killed(self, *args, **kwargs):
+        if self == marker:
+            raise KeyboardInterrupt("killed")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", killed)
+    try:
+        remove_stage(stage)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert not stage.exists()
+    assert marker.exists()
+    remove_stage(stage)
+    assert not marker.exists()
+    assert not Path(stage_trash_path(stage)).exists()

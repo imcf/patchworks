@@ -1524,6 +1524,11 @@ class Review:
         -------
         str
             The new label image's name.
+
+        Raises
+        ------
+        ValueError
+            If *suffix* is empty, which would overwrite the source.
         """
 
         from ._provenance import PROVENANCE_KEY
@@ -1548,6 +1553,13 @@ class Review:
             "decisions": len(self.decisions[name]),
         }
         out = f"{name}{suffix}"
+        # `fixed` reads labels/<name> lazily and write_labels deletes the
+        # target first, so an empty suffix would erase the source.
+        if out == name:
+            raise ValueError(
+                "suffix is empty: the reviewed labels would overwrite "
+                f"{name!r} before being read"
+            )
         write_labels(
             self.store,
             fixed,
