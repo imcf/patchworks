@@ -147,7 +147,7 @@ dev = [
     # pandas -> tests/test_review.py (object tables, the corrected view)
     "pandas>=2.0",
     "ruff==0.15.18",
-    "mypy>=1.10",
+    "ty==1.1.0",
     # the OME-Zarr spec validator: tests/test_validate.py
     "yaozarrs[io]",
 ]
@@ -177,28 +177,28 @@ packages = ["src/patchworks"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
-[tool.mypy]
-python_version = "3.11"
-files = ["src/patchworks"]
-ignore_missing_imports = true
-warn_unused_ignores = true
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["src/patchworks"]
+
+[tool.ty.rules]
 # Enforced now: arity and unpacking, undefined names and attributes, calls
 # with wrong or missing arguments -- the classes that are real bugs here.
 # Off for now: numpy/zarr/dask typing noise (zarr attrs are loosely typed
 # JSON, dask's decorated methods confuse call checks, and variables such as
 # tile_process's `image` are narrowed from "path or array" by reassignment).
-# Tighten module by module by removing codes from this list.
-disable_error_code = [
-    "union-attr",
-    "arg-type",
-    "index",
-    "operator",
-    "call-overload",
-    "type-var",
-    "func-returns-value",
-    "assignment",
-    "return-value",
-]
+# Tighten module by module by removing rules from this list.
+import-not-found = "ignore"
+missing-union-attribute = "ignore"
+invalid-argument-type = "ignore"
+not-subscriptable = "ignore"
+unsupported-operator = "ignore"
+no-matching-overload = "ignore"
+invalid-assignment = "ignore"
+invalid-explicit-return = "ignore"
+unused-ignore-comment = "error"
 
 [tool.ruff]
 line-length = 80

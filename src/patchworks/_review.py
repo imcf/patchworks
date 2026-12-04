@@ -1004,10 +1004,12 @@ class Review:
             Flag(
                 int(label),
                 by_label[label],
-                float(r.score),
-                None if r.partner < 0 else int(r.partner),
+                float(score),
+                None if partner < 0 else int(partner),
             )
-            for label, r in zip(table.index, table.itertuples())
+            for label, score, partner in zip(
+                table.index, table["score"], table["partner"]
+            )
         ]
 
     def _flag_rows(self, name: str) -> "pd.DataFrame":
@@ -1195,7 +1197,7 @@ class Review:
         list of tuple of int
             `(a, b)` labels.
         """
-        from scipy.spatial import cKDTree
+        from scipy.spatial import KDTree
 
         meta = self.meta[name]
         tile = meta.get("tile_shape")
@@ -1256,7 +1258,7 @@ class Review:
                 reach = np.linalg.norm(m1 - m0, axis=1) / 2 + (
                     np.linalg.norm(p1 - p0, axis=1).max() / 2
                 )
-                tree = cKDTree(pc)
+                tree = KDTree(pc)
                 for i, js in enumerate(
                     tree.query_ball_point((m0 + m1) / 2, reach)
                 ):
