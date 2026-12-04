@@ -66,6 +66,7 @@ import dask
 import dask.array as da
 import numpy as np
 import zarr
+import zarr.errors
 
 from .._chunks import cpu_allocation, dask_from_zarr, safe_worker_count
 from .._progress import (
@@ -1832,7 +1833,7 @@ def _to_zarr_level(
             )
             return
         with ctx:
-            arr.store(z, lock=False, compute=True)  # type: ignore[call-arg]
+            arr.store(z, lock=False, compute=True)
         return
     grp = _open_group(group_path)
     if component in grp:

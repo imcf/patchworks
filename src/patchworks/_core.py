@@ -1247,9 +1247,7 @@ def tile_process(
             meta=_meta,
         )
     else:
-        labeled = image.map_blocks(  # type: ignore[call-arg]
-            active_fn, dtype=np.int32, meta=_meta
-        )
+        labeled = image.map_blocks(active_fn, dtype=np.int32, meta=_meta)
 
     _tile_nbytes = int(np.prod(labeled.chunksize)) * labeled.dtype.itemsize
 
