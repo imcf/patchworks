@@ -208,3 +208,34 @@ def test_label_images_link_back_to_their_image(tmp_path, version):
     assert dict(cells.attrs)[PROVENANCE_KEY] == record
     assert label_fingerprint(cells) == fingerprint
     assert fix_ngff_metadata(path) == []
+
+
+def test_register_labels_heals_a_lost_update_of_the_labels_list(tmp_path):
+    """Two merges registering at once can each overwrite the other's name:
+    the list then misses a label image that is on disk. The next
+    registration, and `rebuild_labels_list`, name every one present."""
+    from patchworks.plugins.ome_zarr import (
+        rebuild_labels_list,
+        write_ngff_attrs,
+    )
+
+    path = _store(tmp_path, "0.5")
+    root = zarr.open_group(path, mode="r+")
+    assert read_ngff_attr(root["labels"].attrs, "labels") == [
+        "cells",
+        "coarse",
+    ]
+    # The lost update: "coarse" is on disk, the list lost it
+    write_ngff_attrs(root["labels"], labels=["cells"])
+    assert rebuild_labels_list(path) == ["cells", "coarse"]
+    assert read_ngff_attr(root["labels"].attrs, "labels") == ["cells", "coarse"]
+
+    write_ngff_attrs(root["labels"], labels=[])
+    lab = np.zeros((8, 64, 80), "int32")
+    lab[2:6, 10:30, 20:50] = 1
+    write_labels(path, lab, name="nuclei", progress=False)
+    names = read_ngff_attr(
+        zarr.open_group(path, mode="r")["labels"].attrs, "labels"
+    )
+    assert names == ["cells", "coarse", "nuclei"]
+    assert rebuild_labels_list(path) == names

@@ -232,6 +232,83 @@ def stale_preparation(cfg: dict) -> list[str]:
     return preparation_changes(manifest, cfg)
 
 
+def finished_with_other_settings(cfg: dict) -> list[str]:
+    """How a finished run's saved settings differ from what *cfg* asks for.
+
+    A finished run is never redone on its own (`stale_preparation` leaves it
+    alone: deleting its labels is how a segmentation is redone), so a config
+    fixed after the run -- the wrong `channel`, say -- changed nothing and
+    said nothing. The caller warns with this list instead. `finish()` keeps
+    `tiles.json`, so the settings the run was prepared with are still there.
+    Only the settings that drive preparation are compared (`PREPARED_KEYS`):
+    merge-time ones such as `min_volume` or `sequential_labels` are not
+    saved, and a change to them goes unseen.
+
+    Parameters
+    ----------
+    cfg : dict
+        A segmentation config (`work_dir`, `label_name`, ...), as the run
+        will see it.
+
+    Returns
+    -------
+    list of str
+        The changed settings (:func:`preparation_changes`); empty when the
+        run is not finished (`stale_preparation` handles it then), has no
+        readable `tiles.json`, or was made with these settings. Settings
+        the run did not record are not compared, nor is an automatic
+        `tile_shape` (the sizer's choice, not a setting).
+    """
+    run = Path(cfg["work_dir"]) / cfg.get("label_name", "labels")
+    if not (run / "labels.done").exists():
+        return []
+    try:
+        manifest = json.loads((run / "tiles.json").read_text())
+    except (OSError, ValueError):
+        return []
+    saved = manifest.get("settings")
+    if saved is None:
+        return preparation_changes(manifest, cfg)
+    # Nor a setting a later version stopped recording: it would read as
+    # changed to None on every launch.
+    saved = {k: v for k, v in saved.items() if k in PREPARED_KEYS}
+    now = _only_saved(saved, prepared_settings(cfg))
+    if cfg.get("tile_shape", "auto") in ("auto", None, ""):
+        # The sizer chose that shape (and may choose another next launch,
+        # or in a dry run): it was not a setting.
+        now["tile_shape"] = saved.get("tile_shape")
+    return _changes(saved, now)
+
+
+def _only_saved(saved: dict, now: dict) -> dict:
+    """The part of *now* whose keys *saved* also has, nested ones too.
+
+    A key an older run did not record cannot be told apart from a default
+    added since, so it is not a change.
+
+    Parameters
+    ----------
+    saved : dict
+        The settings a run was prepared with.
+    now : dict
+        The settings of the config it is about to run with.
+
+    Returns
+    -------
+    dict
+        *now* without the keys missing from *saved*.
+    """
+    out = {}
+    for key, value in now.items():
+        if key not in saved:
+            continue
+        old = saved[key]
+        if isinstance(old, dict) and isinstance(value, dict):
+            value = _only_saved(old, value)
+        out[key] = value
+    return out
+
+
 def clear_preparation(cfg: dict) -> None:
     """Make a run prepare again: its tiles, and the batches segmented from
     them, go (prepare recreates the stage store or label group itself).
@@ -1281,6 +1358,71 @@ def parts_path(work_dir, label_name):
     return str(Path(work_dir) / label_name / "parts")
 
 
+def halos_needed(cfg, in_place, target_attrs):
+    """Tell whether the merge about to run reads the halo files.
+
+    Not when the stitching is not IoU, nor when an in-place merge already
+    finished (its state is `done`: the merge only returns its count). Such a
+    rerun happens when a job was killed inside `finish()`, after the halos
+    were removed.
+
+    Parameters
+    ----------
+    cfg : dict
+        The run's config (`stitch` is read).
+    in_place : bool
+        Whether the merge rewrites the segmented store itself.
+    target_attrs : dict
+        The attributes of the array the in-place merge writes to.
+
+    Returns
+    -------
+    bool
+    """
+    if cfg.get("stitch", "touch") != "iou":
+        return False
+    return not (
+        in_place and target_attrs.get("patchworks_merge_state") == "done"
+    )
+
+
+def check_halos(halo_dir, label_counts):
+    """Refuse an IoU merge whose halo files are gone.
+
+    `merge_tile_labels` reads a missing halo file as "no halo" and falls back
+    to the IoU of the two boundary slices: a different, worse stitching than
+    the one the segment jobs prepared, and no message. Every tile with labels
+    wrote its file (tiles without any need none), so a missing one means the
+    halos were removed after the segmentation.
+
+    Parameters
+    ----------
+    halo_dir : str or Path
+        The directory of `<index>.npz` halo files (see `halo_path`).
+    label_counts : dict
+        The number of labels of each tile, by tile index.
+
+    Raises
+    ------
+    RuntimeError
+        When a tile with labels has no halo file.
+    """
+    missing = sorted(
+        int(i)
+        for i, n in label_counts.items()
+        if n > 0 and not (Path(halo_dir) / f"{int(i)}.npz").exists()
+    )
+    if missing:
+        raise RuntimeError(
+            f"stitch: iou needs the halo files the segment jobs wrote to "
+            f"{halo_dir}, but {len(missing)} tile(s) with labels have none "
+            f"(first: {missing[:5]}). They were removed or never written, and "
+            "merging without them would stitch differently from the first "
+            "attempt. Segment again to write them, or set `stitch: touch` to "
+            "merge without halos."
+        )
+
+
 def halo_path(work_dir, label_name):
     """Where segment jobs keep halo strips for `stitch: iou`.
 
@@ -1299,6 +1441,57 @@ def halo_path(work_dir, label_name):
     str
     """
     return str(Path(work_dir) / label_name / "halo")
+
+
+def stage_trash_path(stage):
+    """Where a stage store goes while it is being deleted.
+
+    Beside it, in the same folder, so moving it there is one atomic rename.
+
+    Parameters
+    ----------
+    stage : str or Path
+        The stage store (`stage_path`).
+
+    Returns
+    -------
+    str
+        `<stage>.deleting`.
+    """
+    return f"{stage}.deleting"
+
+
+def remove_stage(stage):
+    """Delete a stage store and its marker, so a rerun never sees half of it.
+
+    Deleting the store takes minutes on a parallel filesystem. Stopped
+    part-way, it would leave a store that still exists but lost chunks,
+    which read as 0: a rerun would merge it again over finished labels,
+    whole tiles missing. So the store is first renamed (atomic) out of the
+    way, then its marker goes, and only then is it deleted: whenever this is
+    stopped, the stage store is either whole with its marker, or gone. Gone
+    with the marker still there, the rerun finds the labels finished and
+    finishes (`finish()` calls this again). The other order would leave,
+    for a moment, a whole store without its marker, which Snakemake could
+    take for an unprepared run. The merge deletes a leftover trash folder
+    when it starts.
+
+    Parameters
+    ----------
+    stage : str or Path
+        The stage store (`stage_path`).
+    """
+    import shutil
+
+    trash = stage_trash_path(stage)
+    if os.path.exists(stage):
+        # An earlier removal's leftovers, or the rename would fail.
+        shutil.rmtree(trash, ignore_errors=True)
+        os.rename(stage, trash)
+    # The marker goes with the store, or a rerun would segment into a store
+    # that no longer exists.
+    Path(f"{stage}.done").unlink(missing_ok=True)
+    shutil.rmtree(trash, ignore_errors=True)
 
 
 def segment_progress_path(target_path, batch):
