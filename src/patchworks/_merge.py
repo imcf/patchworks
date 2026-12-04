@@ -1426,6 +1426,12 @@ def zarr_native_merge(
     ------
     RuntimeError
         An earlier in-place merge was interrupted during relabeling.
+    ValueError
+        Invalid tile counts or output chunks differing from the source
+        chunking when merging in place.
+    OverflowError
+        The merged labels exceed the capacity of the dtype when merging
+        in place.
     """
     root = zarr.open_group(staged_path, mode="r+")
     arr = root[staged_component]
