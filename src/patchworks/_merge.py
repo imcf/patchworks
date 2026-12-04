@@ -1418,10 +1418,47 @@ def zarr_native_merge(
     Returns
     -------
     int or None
-        The object count when *sequential* is set, else `None`.
+        The saved count (possibly `None`) for a completed in-place merge,
+        regardless of the current layout. Otherwise, the object count when
+        *sequential* is set, else `None`.
+
+    Raises
+    ------
+    RuntimeError
+        An earlier in-place merge was interrupted during relabeling.
+    ValueError
+        Invalid tile counts or output chunks differing from the source
+        chunking when merging in place.
+    OverflowError
+        The merged labels exceed the capacity of the dtype when merging
+        in place.
     """
     root = zarr.open_group(staged_path, mode="r+")
     arr = root[staged_component]
+    in_place = (staged_path, staged_component) == (out_path, out_component)
+    if in_place:
+        # A second in-place pass would offset global ids again. Check the
+        # saved state before using tile counts from the original layout.
+        state = arr.attrs.get(_MERGE_STATE)
+        if state == "running":
+            raise RuntimeError(
+                f"{out_path}/{out_component} was left half-merged by an "
+                "earlier attempt, so its labels are part local and part "
+                "global and cannot be merged again. Re-run the segmentation "
+                "for this label (delete the label group and its tiles.json) "
+                "to rebuild it from scratch."
+            )
+        if state == "done":
+            n = arr.attrs.get(_MERGE_COUNT)
+            logger.info(
+                "zarr_native_merge: %s/%s is already merged (%s objects); "
+                "nothing to do",
+                out_path,
+                out_component,
+                n,
+            )
+            return n
+
     shape, chunk_shape = arr.shape, io_chunks(arr)
 
     n_per_dim = [(s + c - 1) // c for s, c in zip(shape, chunk_shape)]
@@ -1547,7 +1584,6 @@ def zarr_native_merge(
 
     # Relabel in place when output is input: safe once the boundary scan
     # is done, and each worker owns whole chunks.
-    in_place = (staged_path, staged_component) == (out_path, out_component)
     if in_place:
         if _label_dtype(arr.dtype, max_label) != arr.dtype:
             raise OverflowError(
@@ -1562,26 +1598,6 @@ def zarr_native_merge(
                 "output_chunks cannot differ from the source chunking when "
                 "merging in place (the array is rewritten, not recreated)"
             )
-        # A second in-place pass would offset global ids again: record the state.
-        state = arr.attrs.get(_MERGE_STATE)
-        if state == "running":
-            raise RuntimeError(
-                f"{out_path}/{out_component} was left half-merged by an "
-                "earlier attempt, so its labels are part local and part "
-                "global and cannot be merged again. Re-run the segmentation "
-                "for this label (delete the label group and its tiles.json) "
-                "to rebuild it from scratch."
-            )
-        if state == "done":
-            n = arr.attrs.get(_MERGE_COUNT)
-            logger.info(
-                "zarr_native_merge: %s/%s is already merged (%s objects); "
-                "nothing to do",
-                out_path,
-                out_component,
-                n,
-            )
-            return n
         logger.info("zarr_native_merge: relabeling in place, no second store")
 
     out_root = zarr.open_group(out_path, mode="a")
