@@ -822,6 +822,80 @@ def test_a_finished_run_is_left_alone(tmp_path):
     assert stale_preparation({**cfg, "overlap": 32}) == []
 
 
+def test_a_finished_run_with_other_settings_is_reported(tmp_path):
+    """A segmentation run to the end on the wrong channel, then the config
+    fixed: nothing was redone and nothing said. The finished run is still
+    left alone, but the changed settings are listed so the launch can warn."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256], finished=True)
+    assert finished_with_other_settings(cfg) == []  # same settings
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == ["channel: 0 -> 1"]
+    assert stale_preparation(now) == []  # still not redone on its own
+
+
+def test_a_finished_run_is_not_reported_for_what_is_no_setting(tmp_path):
+    """An automatic tile_shape was the sizer's choice, and a key the run did
+    not record may be a default added since: neither is a change. A real
+    channel change, or another explicit tile_shape, still is."""
+    import json
+
+    from _pw import finished_with_other_settings
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    run = _prepared_run(
+        tmp_path, {**cfg, "tile_shape": [16, 256, 256]}, [16, 256, 256], True
+    )
+    auto = {**cfg, "tile_shape": "auto"}
+    assert finished_with_other_settings(auto) == []
+    assert finished_with_other_settings({**cfg, "tile_shape": None}) == []
+    (changed,) = finished_with_other_settings(
+        {**cfg, "tile_shape": [8, 64, 64]}
+    )
+    assert changed.startswith("tile_shape:")
+    assert finished_with_other_settings({**auto, "channel": 1}) == [
+        "channel: 0 -> 1"
+    ]
+    manifest = json.loads((run / "tiles.json").read_text())
+    del manifest["settings"]["overlap"]
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings({**auto, "overlap": 99}) == []
+    # A setting a later version no longer records is not "changed to None".
+    manifest["settings"]["retired_setting"] = 3
+    (run / "tiles.json").write_text(json.dumps(manifest))
+    assert finished_with_other_settings(auto) == []
+
+
+def test_an_unfinished_run_is_not_reported_as_finished(tmp_path):
+    """An unfinished run with other settings is prepared again
+    (`stale_preparation`); the finished-run warning stays silent."""
+    from _pw import finished_with_other_settings, stale_preparation
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells", "channel": 0}
+    _prepared_run(tmp_path, cfg, [16, 256, 256])
+    now = {**cfg, "channel": 1}
+    assert finished_with_other_settings(now) == []
+    assert stale_preparation(now) == ["channel: 0 -> 1"]
+    # No tiles.json at all (never prepared): nothing to compare.
+    assert finished_with_other_settings({**cfg, "label_name": "none"}) == []
+
+
+def test_the_launchers_warn_about_a_finished_run():
+    """The Snakefile and run_multi both call the helper, outside the
+    dry-run branch of the stale-preparation handling (dry runs warn too)."""
+    from pathlib import Path
+
+    wf = Path(__file__).resolve().parents[1] / "workflow"
+    snakefile = (wf / "Snakefile").read_text()
+    multi = (wf / "scripts" / "run_multi.py").read_text()
+    assert "finished_with_other_settings(config)" in snakefile
+    assert "NOT redone" in snakefile
+    assert "finished_with_other_settings(" in multi
+    assert "NOT " in multi
+
+
 def test_tiles_from_before_the_settings_were_recorded(tmp_path):
     """A tiles.json without its settings (every run so far): one-plane
     tiles under 3-D Cellpose, or an explicit tile_shape other than its
