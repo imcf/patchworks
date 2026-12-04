@@ -9,6 +9,7 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +29,12 @@ jobs:
         run: uv pip install -e ".[dev]" -r workflow/launcher/requirements.txt
 
       - name: pytest
-        run: pytest -q
+        run: pytest -q --ignore tests/test_launcher.py -o faulthandler_timeout=600
+
+      # Its own process: the launcher's Streamlit app tests keep threads and
+      # modules that nothing else in the suite should inherit.
+      - name: pytest (launcher)
+        run: pytest -q tests/test_launcher.py -o faulthandler_timeout=600
 
       - name: docstring examples
         run: pytest -q --doctest-modules src
@@ -37,6 +43,7 @@ jobs:
     # Green on macOS and Windows since 2026-10-07: a failure there now fails
     # the build like any other.
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +62,10 @@ jobs:
         run: uv pip install -e ".[dev]" -r workflow/launcher/requirements.txt
 
       - name: pytest
-        run: pytest -q
+        run: pytest -q --ignore tests/test_launcher.py -o faulthandler_timeout=600
+
+      - name: pytest (launcher)
+        run: pytest -q tests/test_launcher.py -o faulthandler_timeout=600
 
   minimum-versions:
     # The pyproject floors are only true if something runs on them.
