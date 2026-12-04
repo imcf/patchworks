@@ -909,3 +909,119 @@ def test_tiles_from_before_the_settings_were_recorded(tmp_path):
     assert preparation_changes(old, {"tile_shape": [126, 468, 468]})
     assert not preparation_changes(old, {"tile_shape": "auto"})
     assert not preparation_changes({"tile_shape": [126, 468, 468]}, cfg3d)
+
+
+def _stage(tmp_path):
+    """A small stage store with a few chunk files, and its marker.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The folder to make it in.
+
+    Returns
+    -------
+    Path
+        The stage store.
+    """
+    stage = tmp_path / "stage.zarr"
+    for i in range(4):
+        chunk = stage / "staged" / "c" / str(i)
+        chunk.parent.mkdir(parents=True, exist_ok=True)
+        chunk.write_bytes(b"x")
+    (stage / "zarr.json").write_text("{}")
+    (tmp_path / "stage.zarr.done").touch()
+    return stage
+
+
+def test_remove_stage_removes_the_store_and_its_marker(tmp_path):
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+
+    remove_stage(stage)
+
+    assert not stage.exists()
+    assert not (tmp_path / "stage.zarr.done").exists()
+    assert not Path(stage_trash_path(stage)).exists()
+
+
+def test_remove_stage_stopped_mid_deletion_leaves_no_stage(
+    tmp_path, monkeypatch
+):
+    """A merge killed while deleting its stage store (minutes on a parallel
+
+    filesystem) must not leave a half-deleted `stage.zarr`: the rerun would
+    take it for the segmented tiles, delete the finished labels and merge
+    again, the lost chunks read as 0 -- whole tiles gone, silently.
+    """
+    import shutil
+
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    real_rmtree = shutil.rmtree
+
+    def killed(path, *args, **kwargs):
+        if not Path(path).exists():
+            return
+        # Part of the tree goes, then the job is killed.
+        Path(path, "staged", "c", "0").unlink()
+        raise KeyboardInterrupt("killed")
+
+    monkeypatch.setattr(shutil, "rmtree", killed)
+    try:
+        remove_stage(stage)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
+
+    assert not stage.exists()
+    assert not (tmp_path / "stage.zarr.done").exists()
+    # What is left is the trash, which the next merge deletes first.
+    assert Path(stage_trash_path(stage)).exists()
+    remove_stage(stage)
+    assert not Path(stage_trash_path(stage)).exists()
+
+
+def test_remove_stage_replaces_an_earlier_removals_trash(tmp_path):
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    trash = Path(stage_trash_path(stage))
+    (trash / "staged").mkdir(parents=True)
+
+    remove_stage(stage)
+
+    assert not stage.exists()
+    assert not trash.exists()
+
+
+def test_remove_stage_stopped_before_its_marker_goes(tmp_path, monkeypatch):
+    """Killed between the rename and the marker's removal: no stage store,
+    and the marker still there, never a whole store without its marker,
+    which Snakemake could take for an unprepared run. Called again (the
+    rerun's finish-only path), it removes the rest."""
+    from _pw import remove_stage, stage_trash_path
+
+    stage = _stage(tmp_path)
+    marker = tmp_path / "stage.zarr.done"
+    real_unlink = Path.unlink
+
+    def killed(self, *args, **kwargs):
+        if self == marker:
+            raise KeyboardInterrupt("killed")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", killed)
+    try:
+        remove_stage(stage)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+
+    assert not stage.exists()
+    assert marker.exists()
+    remove_stage(stage)
+    assert not marker.exists()
+    assert not Path(stage_trash_path(stage)).exists()
