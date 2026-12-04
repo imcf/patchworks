@@ -23,6 +23,7 @@ voxels, so everything is instant however large the image:
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
 import logging
 import math
@@ -1531,10 +1532,14 @@ class Review:
         # The pid and a random tag keep concurrent writers off each other's temp.
         tag = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
         tmp = path.with_name(f".{path.stem}.{tag}.partial{path.suffix}")
+        # Built in memory: a failed `to_excel` leaves openpyxl's handle on
+        # the file open, which Windows then refuses to delete.
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as xl:
+            a.to_excel(xl, sheet_name=child[:31])
+            b.to_excel(xl, sheet_name=parent[:31])
         try:
-            with pd.ExcelWriter(tmp) as xl:
-                a.to_excel(xl, sheet_name=child[:31])
-                b.to_excel(xl, sheet_name=parent[:31])
+            tmp.write_bytes(buf.getvalue())
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
