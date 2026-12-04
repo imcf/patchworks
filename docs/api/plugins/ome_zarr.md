@@ -29,6 +29,10 @@ resolution, matching anisotropic microscopy stacks.
 
 ::: patchworks.plugins.ome_zarr.reshard_level
 
+## recover_interrupted_reshard
+
+::: patchworks.plugins.ome_zarr.recover_interrupted_reshard
+
 ## read_pixel_size
 
 ::: patchworks.plugins.ome_zarr.read_pixel_size

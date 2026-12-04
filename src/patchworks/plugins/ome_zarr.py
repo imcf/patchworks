@@ -1903,6 +1903,72 @@ def _has_layout(
     )
 
 
+def recover_interrupted_reshard(
+    group_path: Union[str, Path], component: str = "0"
+) -> bool:
+    """Undo what a killed :func:`reshard_level` left beside an array.
+
+    The swap renames `component` to `component__pre_reshard`, then
+    `component__resharding` to `component`. A kill between the two renames
+    leaves no `component` at all, and every later open fails with a
+    `KeyError` -- including a rerun of the merge, which opens level 0 long
+    before it would reshard it. The original is then still whole under the
+    backup name, so it is renamed back. The rewritten copy may well be
+    complete too, but nothing on disk proves it, so it is discarded and the
+    reshard redone. A kill during the last step, the delete of the backup,
+    leaves both `component` and part of `component__pre_reshard`: the swap
+    had then completed (the backup only ever sits beside a finished copy,
+    which already carries the attributes), so the backup is deleted. A
+    stale `component__resharding` from a kill during the write is removed
+    as well, so the next attempt starts from an empty directory.
+
+    Call it before opening an array that may have been resharded. With
+    nothing to recover it changes nothing, so calling it twice, or on a
+    group that does not exist, is harmless. Nothing else may be writing the
+    array meanwhile.
+
+    Parameters
+    ----------
+    group_path : str or Path
+        Path of the zarr group holding the array. A remote store is left
+        alone: :func:`reshard_level` never swaps one.
+    component : str, optional
+        Array name within the group (default `"0"`).
+
+    Returns
+    -------
+    bool
+        Whether the array was restored from its backup.
+    """
+    if is_remote(group_path):
+        return False
+    old = Path(group_path) / component
+    backup = Path(group_path) / f"{component}__pre_reshard"
+    restored = False
+    if not old.exists() and backup.exists():
+        logger.warning(
+            "%s/%s is missing after an interrupted reshard; restoring it "
+            "from %s",
+            group_path,
+            component,
+            backup.name,
+        )
+        backup.rename(old)
+        restored = True
+    elif backup.exists():
+        logger.warning(
+            "removing %s: left by a reshard of %s/%s killed after its swap",
+            backup.name,
+            group_path,
+            component,
+        )
+        shutil.rmtree(backup, ignore_errors=True)
+    shutil.rmtree(
+        Path(group_path) / f"{component}__resharding", ignore_errors=True
+    )
+    return restored
+
+
 def reshard_level(
     group_path: Union[str, Path],
     component: str = "0",
@@ -1928,6 +1994,10 @@ def reshard_level(
     the merge records how far it got there, and losing that would let a
     re-run merge already-merged ids and collide unrelated objects.
     Existing dimension names are also carried across unchanged.
+
+    A rerun after a kill picks up where it can: a level left only under its
+    backup name by a kill mid-swap is restored first
+    (:func:`recover_interrupted_reshard`).
 
     Parameters
     ----------
@@ -1964,6 +2034,7 @@ def reshard_level(
             _NGFF_VERSION,
         )
         return target
+    recover_interrupted_reshard(group_path, component)
     if _has_layout(_open_group(group_path)[component], shard, chunks):
         # Already so (a retried merge, say): a full rewrite for nothing.
         logger.info("%s already has the requested shards; left as is", target)
@@ -1986,6 +2057,11 @@ def reshard_level(
         inner_chunks=tuple(chunks or level.chunks),
         dimension_names=level.metadata.dimension_names,
     )
+    # The attributes go on the copy *before* the swap: set afterwards, a
+    # kill during the swap or the minutes-long delete of the backup left
+    # level 0 without its merge state, and a rerun took the merged array
+    # for untouched input.
+    _open_group(group_path)[tmp].attrs.update(attrs)
 
     # Swap by renames only, deleting the original last: removing it first
     # left a window in which a crash or a scheduler kill lost the level
@@ -1997,8 +2073,6 @@ def reshard_level(
     new.rename(old)
     shutil.rmtree(backup)
 
-    grp = _open_group(group_path)
-    grp[component].attrs.update(attrs)
     logger.info("resharded %s (%d attr(s) carried over)", target, len(attrs))
     return target
 

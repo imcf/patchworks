@@ -39,7 +39,11 @@ docs/guide/snakemake.md).
 SAFETY
 ------
 * Nothing else may be touching the store while this runs. Make sure no
-  Snakemake job is still going (`squeue -u $USER`).
+  Snakemake job is still going (`squeue -u $USER`). That includes the
+  recovery it starts with: a level an interrupted reshard left as
+  `<n>__pre_reshard` is renamed back, and its `<n>__resharding` copy
+  deleted, in every group it is about to reshard -- the in-flight copy of
+  a merge still resharding that group would be deleted too.
 * Each level is written to a temporary sibling and only then swapped in, so
   an interruption leaves the original intact -- but it needs transient free
   space equal to the largest level being converted. --dry-run reports it.
@@ -121,6 +125,51 @@ def _levels(group_path):
     )
 
 
+def _recover(group_path, dry_run=False):
+    """Restore the levels an interrupted earlier reshard left under backup.
+
+    A run killed between the two renames of a swap leaves a level only as
+    `<n>__pre_reshard`, which :func:`_levels` does not list: that level
+    would be skipped, or the store read without it. It also deletes the
+    level's `<n>__resharding` scratch copy, so nothing may be writing the
+    group meanwhile: call it only on groups this run reshards.
+
+    Parameters
+    ----------
+    group_path : str or Path
+        An image or label group directory.
+    dry_run : bool, optional
+        Only report what would be restored.
+
+    Returns
+    -------
+    list of str
+        The levels restored (or, with *dry_run*, that would be).
+    """
+    from patchworks.plugins.ome_zarr import recover_interrupted_reshard
+
+    suffix = "__pre_reshard"
+    found = sorted(
+        p.name[: -len(suffix)]
+        for p in Path(group_path).iterdir()
+        if p.name.endswith(suffix)
+    )
+    restored = []
+    for lvl in found:
+        if dry_run:
+            if not (Path(group_path) / lvl).exists():
+                restored.append(lvl)
+        elif recover_interrupted_reshard(group_path, lvl):
+            restored.append(lvl)
+    for lvl in restored:
+        print(
+            f"{'would restore' if dry_run else 'restored'} "
+            f"{Path(group_path) / lvl} from an interrupted reshard",
+            flush=True,
+        )
+    return restored
+
+
 def _axes(group_path, ndim):
     """The axes of a group's arrays, from its multiscales metadata.
 
@@ -196,18 +245,27 @@ def main():
             "sharding codec. Nothing to do -- sharding needs zarr v3."
         )
 
-    targets = []
+    # The groups this run reshards, and only those: restoring a level also
+    # deletes its `__resharding` scratch copy, so a group left out by
+    # --labels-only / --image-only must not be touched.
+    groups = []
     if not args.labels_only:
-        for lvl in _levels(store):
-            targets.append((str(store), lvl, f"image level {lvl}"))
+        groups.append((store, "image level"))
     if not args.image_only and (store / "labels").exists():
         for group in sorted((store / "labels").iterdir()):
-            if not group.is_dir():
-                continue
-            for lvl in _levels(group):
-                targets.append(
-                    (str(group), lvl, f"labels/{group.name} level {lvl}")
-                )
+            if group.is_dir():
+                groups.append((group, f"labels/{group.name} level"))
+
+    # Before listing levels: one an earlier run left only under its backup
+    # name would otherwise be missed.
+    for group, _ in groups:
+        _recover(group, dry_run=args.dry_run)
+
+    targets = [
+        (str(group), lvl, f"{name} {lvl}")
+        for group, name in groups
+        for lvl in _levels(group)
+    ]
 
     if not targets:
         raise SystemExit("found no arrays to reshard")

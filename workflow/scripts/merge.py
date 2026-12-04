@@ -32,6 +32,7 @@ from patchworks.plugins.ome_zarr import (
     _default_axes,
     label_layout,
     read_pixel_size,
+    recover_interrupted_reshard,
     register_labels,
     reshard_level,
     viewer_layout,
@@ -65,6 +66,14 @@ manifest = load_tiles_json(snakemake.input.tiles)  # noqa: F821
 target_path = manifest["target_path"]
 target_component = manifest.get("target_component", "staged")
 in_place = bool(manifest.get("in_place", False))
+
+# An earlier attempt killed in the middle of resharding level 0 can have left
+# it only under its backup name; put it back before anything opens it, or
+# this rerun fails with a KeyError. In place, both name the same array.
+if Path(label_group).exists():
+    recover_interrupted_reshard(label_group, "0")
+if in_place:
+    recover_interrupted_reshard(target_path, target_component)
 
 
 def _finished(group: str) -> bool:
