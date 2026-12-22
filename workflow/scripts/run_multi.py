@@ -696,6 +696,7 @@ def _run(cmd: list[str], workflow_dir: Path, checked: bool = False) -> int:
 _CONVERT_KEYS = (
     "input",
     "sequence_pattern",
+    "timepoint",
     "convert_chunks",
     "shard",
     "chunk_layout",

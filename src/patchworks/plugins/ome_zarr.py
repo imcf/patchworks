@@ -3608,6 +3608,53 @@ def _named_axes(path: str, ndim: int) -> str:
     return axes if len(names) == len(axes) == ndim else ""
 
 
+def _one_timepoint(arr: da.Array, axes: str, t: int) -> tuple[da.Array, str]:
+    """One timepoint of a series, without the time axis.
+
+    Parameters
+    ----------
+    arr : da.Array
+        The image.
+    axes : str
+        Its axes, one letter each.
+    t : int
+        The timepoint; only 0 for an image without a time axis.
+
+    Returns
+    -------
+    tuple
+        `(array, axes)` without `t`.
+    """
+    n = arr.shape[axes.index("t")] if "t" in axes else 1
+    if not 0 <= t < n:
+        raise ValueError(f"timepoint {t}: the image has {n} (from 0)")
+    if "t" not in axes:
+        return arr, axes
+    at = axes.index("t")
+    return arr[(slice(None),) * at + (t,)], axes[:at] + axes[at + 1 :]
+
+
+def count_timepoints(
+    source: Union[str, Path], sequence_pattern: Union[str, None] = None
+) -> int:
+    """How many timepoints an image has, without reading its pixels.
+
+    Parameters
+    ----------
+    source : str or Path
+        Anything :func:`to_ome_zarr` converts.
+    sequence_pattern : str, optional
+        As :func:`to_ome_zarr`'s, for a folder of TIFFs.
+
+    Returns
+    -------
+    int
+        1 without a time axis.
+    """
+    arr, axes, _ = _to_dask(source, None, 0, sequence_pattern)
+    return int(arr.shape[axes.index("t")]) if "t" in axes else 1
+
+
 def to_ome_zarr(
     source: Union[da.Array, np.ndarray, str, Path],
     out_path: Union[str, Path],
@@ -3627,6 +3674,7 @@ def to_ome_zarr(
     compression: Union[str, None] = None,
     downsample: str = "mean",
     layout: str = "tiles",
+    timepoint: Union[int, None] = None,
 ) -> str:
     """Write *source* as a pyramidal, calibrated OME-ZARR store.
 
@@ -3710,6 +3758,9 @@ def to_ome_zarr(
         `"tiles"` (default; bounded chunks, unsharded) or `"viewer"`
         (:func:`viewer_layout`: planes of 512 x 512 in shards of one plane
         of 4096 x 4096), which viewers read faster. Zarr v3 only.
+    timepoint : int, optional
+        Write only this timepoint of a time series, without its `t` axis
+        (default: everything). `reuse_pyramid` is ignored with it.
 
     Returns
     -------
@@ -3738,6 +3789,7 @@ def to_ome_zarr(
         # Reuse an Imaris file's own resolution pyramid instead of rebuilding it.
         if (
             reuse_pyramid
+            and timepoint is None
             and isinstance(source, (str, Path))
             and str(source).lower().endswith(".ims")
         ):
@@ -3762,6 +3814,8 @@ def to_ome_zarr(
             raise ValueError(
                 f"axes {axes!r} has {len(axes)} entries but array is {arr.ndim}-D"
             )
+        if timepoint is not None:
+            arr, axes = _one_timepoint(arr, axes, timepoint)
 
         ps = _normalize_pixel_size(pixel_size, axes) if pixel_size else detected
         base_scale = _base_scale(axes, ps)

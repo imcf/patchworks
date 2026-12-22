@@ -46,6 +46,7 @@ cellpose:
 # gpu_memory_gb: null     # for tile_shape "auto": the GPU memory (default 8)
 # tiles_per_job: 4        # tiles per GPU job, sharing one model load
 # sequence_pattern: null  # a TIFF glob: regex with named axes
+# timepoint: null         # of a time series: the one to segment, from 0
 # reuse_pyramid: false    # .ims: copy its own pyramid
 # convert_chunks: null
 # shard: false            # true: far fewer files

@@ -24,6 +24,7 @@ KNOWN_METHODS = ("cellpose", "threshold", "custom")
 DEFAULTS = {
     # conversion
     "sequence_pattern": None,  # a TIFF glob: regex with named axes
+    "timepoint": None,  # of a time series: the one to segment, from 0
     "reuse_pyramid": False,  # .ims: copy its own pyramid
     "convert_chunks": None,
     "shard": False,  # true: far fewer files
@@ -512,12 +513,19 @@ def open_image(work_dir, channel, level, nuclei_channel=None, seed_labels=None):
             "nuclei_channel and seed_labels both stack a second channel; "
             "set one of them"
         )
+    image = load_ome_zarr(path, channel=channel, level=level)
+    if image.ndim > 3:
+        raise ValueError(
+            f"the image is {tuple(image.shape)} without its channels: a time "
+            "series is segmented one timepoint at a time. Set `timepoint: 0` "
+            "(and convert again), or run them all with `timepoints: all` in "
+            "a batch (docs/guide/batch.md)"
+        )
     if nuclei_channel is None and not seed_labels:
-        return load_ome_zarr(path, channel=channel, level=level)
+        return image
 
     import dask.array as da
 
-    image = load_ome_zarr(path, channel=channel, level=level)
     if seed_labels:
         seeds = load_ome_zarr(
             f"{path}/labels/{seed_labels}", channel=None, level=0
@@ -1770,6 +1778,12 @@ def validate_config(cfg) -> None:
             )
     elif ts is not None and not all(isinstance(v, int) and v > 0 for v in ts):
         problems.append(f"tile_shape must be positive integers; got {ts!r}")
+
+    t = cfg.get("timepoint")
+    if t is not None and (
+        isinstance(t, bool) or not isinstance(t, int) or t < 0
+    ):
+        problems.append(f"timepoint must be null or a number from 0; got {t!r}")
 
     chans = cfg.get("table_channels")
     if chans is not None and (
