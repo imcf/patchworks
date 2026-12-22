@@ -81,6 +81,7 @@ include: "rules/common.smk"
 include: "rules/convert.smk"
 include: "rules/segment.smk"
 include: "rules/merge.smk"
+include: "rules/report.smk"
 
 
 localrules:
@@ -90,6 +91,8 @@ localrules:
 rule all:
     input:
         f"{RUN}/labels.done",
+        # run_multi writes one report, after every segmentation.
+        [] if os.environ.get("PATCHWORKS_MULTI") else f"{RUN}/report.done",
 
 
 # Mail with the failing step's log tail (SLURM's own mail has no traceback).

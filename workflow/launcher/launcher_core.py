@@ -979,6 +979,193 @@ def multi_command(
     return " ".join(shlex.quote(a) for a in args)
 
 
+def parse_images(text: str) -> list[dict[str, str]]:
+    """The images of a batch, as typed: one per line.
+
+    Parameters
+    ----------
+    text : str
+        A path or a glob per line, `condition = path` to name its condition;
+        blank lines and lines starting with `#` are skipped.
+
+    Returns
+    -------
+    list of dict
+        `input`, and `group` where one is given.
+
+    Examples
+    --------
+    >>> parse_images("day 3 = /d3/*.czi\\n/x.tif")
+    [{'input': '/d3/*.czi', 'group': 'day 3'}, {'input': '/x.tif'}]
+    """
+    images = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        group, equals, path = line.partition("=")
+        # "=" inside a path is not a condition.
+        if equals and "/" not in group:
+            images.append({"input": path.strip(), "group": group.strip()})
+        else:
+            images.append({"input": line})
+    return images
+
+
+def build_batch(
+    config: str,
+    text: str,
+    output: str,
+    *,
+    at_once: int = 1,
+    series: bool = False,
+) -> dict[str, Any]:
+    """The batch file of a run over many images (`scripts/batch.py`).
+
+    Parameters
+    ----------
+    config : str
+        The run's multi config on the cluster.
+    text : str
+        The images, as :func:`parse_images` reads them.
+    output : str
+        The folder that gets a folder per image.
+    at_once : int, optional
+        Images run at the same time (default 1).
+    series : bool, optional
+        The images are time series: every timepoint is segmented and the
+        objects followed.
+
+    Returns
+    -------
+    dict
+    """
+    images: list[dict[str, Any]] = [dict(i) for i in parse_images(text)]
+    if series:
+        for image in images:
+            image["timepoints"] = "all"
+    return {
+        "config": config,
+        "output": output,
+        "at_once": int(at_once),
+        "images": images,
+    }
+
+
+def batch_problems(batch: dict[str, Any]) -> list[str]:
+    """What keeps a batch from being launched.
+
+    Parameters
+    ----------
+    batch : dict
+        From :func:`build_batch`.
+
+    Returns
+    -------
+    list of str
+    """
+    problems = []
+    if not batch["images"]:
+        problems.append("name the images, one per line")
+    problems += [
+        f"{i['input'] or '(empty)'}: give the full path on the cluster"
+        for i in batch["images"]
+        if not i["input"].startswith("/")
+    ]
+    if not batch["output"].startswith("/"):
+        problems.append("the results folder must be a full path")
+    return problems
+
+
+def batch_command(
+    path: str, mode: str, *, profile: str = "profile/slurm"
+) -> str:
+    """`batch.py` for a run over many images.
+
+    Parameters
+    ----------
+    path : str
+        The batch file on the cluster.
+    mode : str
+        :data:`DRY_RUN`, or one of the two submit modes.
+    profile : str, optional
+        The Snakemake workflow profile (default `"profile/slurm"`).
+
+    Returns
+    -------
+    str
+        The shell command.
+    """
+    args = ["python", "-u", "scripts/batch.py", path]
+    args += ["-n"] if mode == DRY_RUN else ["--profile", profile]
+    return " ".join(shlex.quote(a) for a in args)
+
+
+def batch_status_command(path: str) -> str:
+    """`batch.py --status` on a batch file, as JSON.
+
+    Parameters
+    ----------
+    path : str
+        The batch file on the cluster.
+
+    Returns
+    -------
+    str
+    """
+    return f"python scripts/batch.py {shlex.quote(path)} --status --json"
+
+
+def batch_rows(status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The images of a batch as rows to show.
+
+    Parameters
+    ----------
+    status : dict
+        From `batch.py --status --json`.
+
+    Returns
+    -------
+    list of dict
+        `image`, `condition`, `state`, its stage or error, and the objects
+        of each label image.
+    """
+    return [
+        {
+            "image": i["name"],
+            "condition": i["group"],
+            "state": i["state"],
+            "": i["error"] or ("" if i["state"] == "done" else i["stage"]),
+            **i["objects"],
+        }
+        for i in status["images"]
+    ]
+
+
+def batch_image_job(job: dict[str, Any], work_dir: str) -> dict[str, Any]:
+    """One image of a batch, as a job of its own to look at.
+
+    Parameters
+    ----------
+    job : dict
+        The batch, as the launcher records it.
+    work_dir : str
+        The image's work_dir.
+
+    Returns
+    -------
+    dict
+    """
+    work = work_dir.rstrip("/")
+    return {
+        **job,
+        "kind": "multi",
+        "config": f"{work}/config/multi.yaml",
+        "log": f"{work}/batch.log",
+        "work_dir": work,
+    }
+
+
 def safe_name(text: str) -> str:
     """*text* reduced to characters safe in a file or job name.
 
@@ -3933,6 +4120,7 @@ def template_choices(entries: list[tuple[str, bool]], directory: str) -> dict:
 # than the launcher (pulled on your computer, not on the cluster) lacks some.
 REQUIRED_SCRIPTS = (
     "scripts/run_multi.py",
+    "scripts/batch.py",
     "scripts/check.py",
     "scripts/status.py",
     "scripts/fetch_models.py",

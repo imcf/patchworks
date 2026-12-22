@@ -43,6 +43,7 @@ nav:
 - Getting Started: getting_started.md
 - User Guide:
   - Cluster workflow: guide/snakemake.md
+  - Many images, time series: guide/batch.md
   - Web launcher: guide/launcher.md
   - Command line: guide/cli.md
   - Custom segmentation function: guide/custom_segmentation.md
@@ -70,6 +71,8 @@ nav:
   - Relabelling: api/relabel.md
   - Seam report: api/seams.md
   - Object tables and review: api/review.md
+  - Accuracy: api/truth.md
+  - Many images: api/compare.md
   - Provenance: api/provenance.md
   - Cluster helpers: api/cluster.md
   - Plugins:

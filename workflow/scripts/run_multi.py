@@ -696,6 +696,7 @@ def _run(cmd: list[str], workflow_dir: Path, checked: bool = False) -> int:
 _CONVERT_KEYS = (
     "input",
     "sequence_pattern",
+    "timepoint",
     "convert_chunks",
     "shard",
     "chunk_layout",
@@ -2295,7 +2296,11 @@ def main() -> None:
         )
         print(f"[run_multi] $ {' '.join(cmd)}", flush=True)
         if args.dry_run:
-            return subprocess.Popen(cmd, cwd=workflow_dir)
+            return subprocess.Popen(
+                cmd,
+                cwd=workflow_dir,
+                env={**os.environ, "PATCHWORKS_MULTI": "1"},
+            )
         import time
 
         run = Path(cfg["work_dir"]) / cfg["label_name"]
@@ -2310,6 +2315,8 @@ def main() -> None:
                 **os.environ,
                 "PYTHONUNBUFFERED": "1",
                 "PATCHWORKS_CONFIG_CHECKED": "1",
+                # One report at the end, not one per segmentation.
+                "PATCHWORKS_MULTI": "1",
             },
         )
         write_run_state(run, state="running", pid=proc.pid, started=time.time())

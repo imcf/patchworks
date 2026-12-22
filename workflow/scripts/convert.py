@@ -30,6 +30,7 @@ to_ome_zarr(
     .removesuffix("/zarr.json")
     .removesuffix("/.zgroup"),
     sequence_pattern=cfg.get("sequence_pattern"),
+    timepoint=cfg.get("timepoint"),
     chunks=tuple(chunks) if chunks else None,
     shard=bool(cfg.get("shard", False)),
     # "auto" keeps the image as it always was; labels follow on their own

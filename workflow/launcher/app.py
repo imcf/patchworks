@@ -1568,9 +1568,10 @@ def start_from_form(wf_dir: str, jobs: list[dict]) -> None:
     """
     past = list(
         dict.fromkeys(
-            j["config"]
+            # A batch's settings are the multi config beside it.
+            j["config"].replace("/batch.yaml", "/multi.yaml")
             for j in jobs
-            if j.get("config") and j.get("kind") in ("single", "multi")
+            if j.get("config") and j.get("kind") in ("single", "multi", "batch")
         )
     )
     directory = templates_dir()
@@ -2500,6 +2501,7 @@ def launch(
     profile,
     slurm,
     convert_only=False,
+    batch=None,
 ):
     """Upload *files* and start the run.
 
@@ -2528,6 +2530,9 @@ def launch(
     convert_only : bool, optional
         Only the conversion runs (from the first segmentation's config), as
         run_multi's first phase would.
+    batch : dict, optional
+        Run these settings on many images instead: the batch file
+        (:func:`launcher_core.build_batch`).
 
     Returns
     -------
@@ -2536,6 +2541,8 @@ def launch(
     """
     if convert_only:
         name = f"convert_{name.rsplit('_', 1)[-1]}"
+    if batch:
+        name = f"batch_{name.rsplit('_', 1)[-1]}"
     st.write(f":material/upload: uploading {len(files)} config file(s)…")
     upload(client, files)
     multi = next((p for p in files if p.endswith("/multi.yaml")), None)
@@ -2548,6 +2555,10 @@ def launch(
             first, files[first], mode, workflow_dir=wf_dir, profile=profile
         )
         multi = None
+    elif batch:
+        batch_path = f"{multi.rsplit('/', 1)[0]}/batch.yaml"
+        upload(client, {batch_path: batch})
+        command = core.batch_command(batch_path, mode, profile=profile)
     elif multi:
         command = core.multi_command(multi, mode, profile=profile)
     else:
@@ -2611,14 +2622,63 @@ def launch(
         mode=mode,
         slurm=slurm,
         record={
-            "config": multi or first,
-            "work_dir": work_dir,
+            "config": batch_path if batch else multi or first,
+            "work_dir": batch["output"] if batch else work_dir,
             "kind": "convert"
             if convert_only
+            else "batch"
+            if batch
             else "multi"
             if multi
             else "single",
         },
+    )
+
+
+def batch_form(config: str, cfg: dict) -> dict:
+    """Which images to run these settings on, and where the results go.
+
+    Parameters
+    ----------
+    config : str
+        The run's multi config on the cluster.
+    cfg : dict
+        The first segmentation's config: its image and results folder are
+        what the fields start from.
+
+    Returns
+    -------
+    dict
+        The batch file.
+    """
+    # A folder of planes is named by its folder in a batch.
+    image = str(cfg["input"])
+    if core.is_glob(image):
+        image = image.rsplit("/", 1)[0]
+    text = st.text_area(
+        "images, one per line",
+        placeholder="control = /data/day3/*.czi\ntreated = /data/day18/*.czi",
+        **_init("batch_images", value=image),
+    )
+    c1, c2, c3 = st.columns([4, 1, 2], vertical_alignment="bottom")
+    output = c1.text_input(
+        "results folder of all the images",
+        **_init(
+            "batch_output", value=f"{str(cfg['work_dir']).rstrip('/')}_batch"
+        ),
+    )
+    at_once = c2.number_input(
+        "at once", 1, 20, **_init("batch_at_once", value=2)
+    )
+    series = c3.checkbox(
+        "they are time series", **_init("batch_series", value=False)
+    )
+    st.caption(
+        "The image and results folder of the Configure tab are not used: "
+        "only its settings. Check and Try above are of that image."
+    )
+    return core.build_batch(
+        config, text, output.strip(), at_once=int(at_once), series=series
     )
 
 
@@ -2655,6 +2715,7 @@ def _launch_now(
     files,
     slurm,
     convert_only,
+    batch=None,
 ) -> bool:
     """The Launch button: this run's profile (with the resource changes),
     then :func:`launch`.
@@ -2677,6 +2738,8 @@ def _launch_now(
         The controller job's settings.
     convert_only : bool
         Only the conversion.
+    batch : dict, optional
+        The batch file, to run many images.
 
     Returns
     -------
@@ -2707,6 +2770,7 @@ def _launch_now(
             profile=run_profile,
             slurm=slurm,
             convert_only=convert_only,
+            batch=batch,
         )
     )
 
@@ -3377,7 +3441,9 @@ def fetch_job(job: dict, setup: str) -> dict:
                 core.inner_command(
                     wf_dir,
                     setup,
-                    core.run_status_command(
+                    core.batch_status_command(job["config"])
+                    if job.get("kind") == "batch"
+                    else core.run_status_command(
                         job["config"],
                         # This run's failures, not an earlier run's (with
                         # a margin for clocks that differ a little).
@@ -3834,6 +3900,66 @@ def job_progress(job: dict, steps: list[dict], result) -> dict | None:
             name = Path(status.get("bundle_path") or "image.zarr.zip").name
             st.progress(frac, text=f"**bundle** {name} · {what}")
     return status
+
+
+def batch_view(job: dict, result, setup: str) -> None:
+    """The images of a batch: a line each, then the one picked in detail.
+
+    Parameters
+    ----------
+    job : dict
+        The batch, as the registry records it.
+    result : tuple
+        `batch.py --status`'s `(exit code, stdout, stderr)`.
+    setup : str
+        The environment setup line (module load, pixi shell-hook ...).
+    """
+    rc, out, err = result
+    status = core.parse_json_output(out)
+    if not status or "images" not in status:
+        st.caption(
+            f"progress unavailable: {core.explain_remote_error(err or out)}"
+        )
+        return
+    images = status["images"]
+    counts: dict[str, int] = {}
+    for image in images:
+        counts[image["state"]] = counts.get(image["state"], 0) + 1
+    with section(":material/photo_library: Images", f"`{status['output']}`"):
+        st.progress(
+            counts.get("done", 0) / max(len(images), 1),
+            text=" · ".join(f"{n} {state}" for state, n in counts.items()),
+        )
+        st.dataframe(core.batch_rows(status), hide_index=True)
+        if counts.get("failed"):
+            st.caption("Relaunch runs the failed ones again, not the others.")
+        if status.get("compare"):
+            download_button(status["compare"], "the comparison: compare.html")
+            download_button(
+                status["compare"].removesuffix("html") + "csv", "its values"
+            )
+    started = [i for i in images if i["state"] != "waiting"]
+    if not started:
+        return
+    name = st.selectbox(
+        "look at one image",
+        [i["name"] for i in started],
+        index=None,
+        placeholder="its progress, failures and results",
+        key=f"batch_image_{job['name']}",
+        help="What the Jobs tab shows of a run of its own.",
+    )
+    if name is None:
+        return
+    picked = next(i for i in started if i["name"] == name)
+    one = core.batch_image_job(job, picked["work_dir"])
+    # Not a SLURM job of its own: only its log and status.
+    data = fetch_job({**one, "slurm_job": None, "pid": "0"}, setup)
+    found = job_progress(one, data["steps"], data["status"])
+    steps_view(data["steps"], data["queue"])
+    if found:
+        job_failures(found)
+        job_results(found)
 
 
 def job_failures(status: dict) -> None:
@@ -4917,13 +5043,20 @@ with tab_launch:
             what = (
                 st.segmented_control(
                     "what to run",
-                    ["Everything", "Convert only"],
+                    ["Everything", "Convert only", "Many images"],
                     default="Everything",
                     help=HELP["what_to_run"],
                 )
                 or "Everything"
             )
             convert_only = what == "Convert only"
+            batch = None
+            batch_wrong: list[str] = []
+            if what == "Many images":
+                batch = batch_form(run_config_path(files), seg_cfgs[0])
+                batch_wrong = core.batch_problems(batch)
+                for problem in batch_wrong:
+                    st.warning(problem, icon=":material/edit_note:")
             mode = st.radio("run mode", core.RUN_MODES, help=HELP["run_mode"])
             slurm: dict = {}
             if mode == core.SLURM_JOB:
@@ -5044,8 +5177,9 @@ with tab_launch:
                 icon=":material/rocket_launch:",
                 key="launch_button",
                 on_click=_request_launch,
+                disabled=bool(batch_wrong),
             )
-            if _launch_requested():
+            if _launch_requested() and not batch_wrong:
                 status = st.status(
                     "Dry run…" if mode == core.DRY_RUN else "Launching…",
                     expanded=True,
@@ -5060,6 +5194,7 @@ with tab_launch:
                         files,
                         slurm,
                         convert_only,
+                        batch,
                     )
                 status.update(
                     label=(
@@ -5225,6 +5360,10 @@ with tab_jobs:
                         with section(":material/science: Tried on real tiles"):
                             show_check(report)
                             show_previews(report)
+            elif job.get("kind") == "batch":
+                if alive:
+                    queue_view(data["queue"])
+                batch_view(job, data["status"], setup)
             elif job.get("config"):
                 if alive:
                     queue_view(data["queue"])

@@ -24,6 +24,7 @@ KNOWN_METHODS = ("cellpose", "threshold", "custom")
 DEFAULTS = {
     # conversion
     "sequence_pattern": None,  # a TIFF glob: regex with named axes
+    "timepoint": None,  # of a time series: the one to segment, from 0
     "reuse_pyramid": False,  # .ims: copy its own pyramid
     "convert_chunks": None,
     "shard": False,  # true: far fewer files
@@ -512,12 +513,19 @@ def open_image(work_dir, channel, level, nuclei_channel=None, seed_labels=None):
             "nuclei_channel and seed_labels both stack a second channel; "
             "set one of them"
         )
+    image = load_ome_zarr(path, channel=channel, level=level)
+    if image.ndim > 3:
+        raise ValueError(
+            f"the image is {tuple(image.shape)} without its channels: a time "
+            "series is segmented one timepoint at a time. Set `timepoint: 0` "
+            "(and convert again), or run them all with `timepoints: all` in "
+            "a batch (docs/guide/batch.md)"
+        )
     if nuclei_channel is None and not seed_labels:
-        return load_ome_zarr(path, channel=channel, level=level)
+        return image
 
     import dask.array as da
 
-    image = load_ome_zarr(path, channel=channel, level=level)
     if seed_labels:
         seeds = load_ome_zarr(
             f"{path}/labels/{seed_labels}", channel=None, level=0
@@ -933,7 +941,54 @@ def check_overlap(overlap, tile_shape) -> None:
             )
 
 
-def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
+def measured_fn(cfg, store: str, regions=None):
+    """The per-tile function with what `prepare` measures over the image.
+
+    Without the image-wide range and thresholds a try shows per-tile
+    contrast, or a DoG threshold in raw counts, and judges settings the run
+    would not use.
+
+    Parameters
+    ----------
+    cfg : dict
+        The segmentation's config, defaults applied.
+    store : str
+        The converted `image.zarr`.
+    regions : list of tuple of slice, optional
+        The tiles with signal, to measure in; None for the whole image.
+
+    Returns
+    -------
+    callable
+        `(ndarray) -> ndarray`, as :func:`build_fn`'s.
+    """
+    image_range = None
+    if uses_image_range(cfg):
+        from patchworks import intensity_range
+
+        chans = [cfg["channel"]]
+        if cfg.get("nuclei_channel") is not None:
+            chans.append(cfg["nuclei_channel"])
+        image_range = [
+            list(r)
+            for r in intensity_range(
+                store, chans, level=cfg["level"], regions=regions
+            )
+        ]
+    return build_fn(
+        cfg,
+        intensity_range=image_range,
+        kwargs_overrides=image_wide_kwargs(cfg, store, regions),
+    )
+
+
+def plan_run(
+    cfg,
+    sample: int = 0,
+    preview: str | None = None,
+    *,
+    remember: bool = True,
+) -> dict:
     """What a run will do, from its converted image, without running it.
 
     The tiles prepare would make (the same sizing), how many hold signal
@@ -951,6 +1006,9 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
     preview : str, optional
         With *sample*, a PNG path: the last tile tried is drawn there, its
         middle plane and the objects found on it outlined.
+    remember : bool, optional
+        Keep the objects' sizes for the run's `overlap: "auto"` (default);
+        False when only trying other settings.
 
     Returns
     -------
@@ -1064,28 +1122,8 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
         f"trying {len(pick)} tile(s) of {list(tile_shape)} (+ overlap "
         f"{list(overlap)}) on {_device()}; the first also loads the model"
     )
-    # The same image-wide range and thresholds the run measures in prepare:
-    # without them the try shows per-tile contrast, or a DoG threshold in
-    # raw counts, and judges settings the run would not use.
     regions = None if occupied is None else [tiles[i] for i in occupied]
-    image_range = None
-    if uses_image_range(cfg):
-        from patchworks import intensity_range
-
-        chans = [cfg["channel"]]
-        if cfg.get("nuclei_channel") is not None:
-            chans.append(cfg["nuclei_channel"])
-        image_range = [
-            list(r)
-            for r in intensity_range(
-                store, chans, level=cfg["level"], regions=regions
-            )
-        ]
-    fn = build_fn(
-        cfg,
-        intensity_range=image_range,
-        kwargs_overrides=image_wide_kwargs(cfg, store, regions),
-    )
+    fn = measured_fn(cfg, store, regions)
     times = []
     labels = None
     extents = []
@@ -1144,14 +1182,15 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
             ]
             plan["suggested_overlap"] = overlap_from_extents(measured)
             # Kept for overlap "auto" in the run itself.
+            where = Path(work_dir) / cfg.get("label_name", "labels")
             try:
-                where = Path(work_dir) / cfg.get("label_name", "labels")
-                where.mkdir(parents=True, exist_ok=True)
-                (where / EXTENTS_FILE).write_text(
-                    json.dumps(
-                        {"tiles": len(pick), "extents": measured.tolist()}
+                if remember:
+                    where.mkdir(parents=True, exist_ok=True)
+                    (where / EXTENTS_FILE).write_text(
+                        json.dumps(
+                            {"tiles": len(pick), "extents": measured.tolist()}
+                        )
                     )
-                )
             except OSError:
                 pass
     steady = times[1:] if len(times) > 1 else times
@@ -1739,6 +1778,12 @@ def validate_config(cfg) -> None:
             )
     elif ts is not None and not all(isinstance(v, int) and v > 0 for v in ts):
         problems.append(f"tile_shape must be positive integers; got {ts!r}")
+
+    t = cfg.get("timepoint")
+    if t is not None and (
+        isinstance(t, bool) or not isinstance(t, int) or t < 0
+    ):
+        problems.append(f"timepoint must be null or a number from 0; got {t!r}")
 
     chans = cfg.get("table_channels")
     if chans is not None and (

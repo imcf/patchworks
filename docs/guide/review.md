@@ -167,6 +167,53 @@ The estimate is unbiased because the order is random and fixed. Objects you
 already decided from the flagged queue count too: a decision about an
 object is true however it came up.
 
+## What kind of mistakes, and are new settings better?
+
+The error rate says how often the segmentation is wrong. To know how, and to
+compare settings, correct a few small pieces by hand once:
+
+```bash
+patchworks crops image.zarr cells --out truth/     # 8 crops of 512 x 512, one plane
+# correct every truth/*_masks.tif (napari, the Cellpose GUI, Fiji), then
+patchworks score truth/
+patchworks score truth/ --store other_run/image.zarr   # another run of the image
+```
+
+`score` counts the true objects that were *matched*, *missed*, *split*,
+*merged* into a neighbour, or found with the wrong *outline*, and the
+*invented* ones. The crops start from the labels with your review applied, so
+there is less to correct; half are around flagged or corrected objects, half
+anywhere. Correct every object in a crop: one left wrong counts as true. For
+a 3-D truth, `--depth 16` (tedious: a few small crops are enough).
+
+To choose settings, try several values on the tile with the most signal
+before running the whole image (where the segmentation runs: on a GPU for
+Cellpose):
+
+```bash
+pixi run tune my_run.yaml --set threshold=0.03,0.05,0.08
+pixi run tune my_run.yaml --set threshold=0.03,0.05 --set low_threshold=null,0.02 --truth truth/
+```
+
+`tune.html`, in the segmentation's folder, shows every combination with its
+objects outlined, their number and the time it took. With `--truth`, each is
+also scored on your corrected crops and the best comes first. Settings of
+the merge (`min_volume`, `max_volume`) are not applied there.
+
+## Train Cellpose on your corrections
+
+The same folder is what Cellpose trains on:
+
+```bash
+cellpose --train --use_gpu --dir truth/ --pretrained_model cpsam   # Cellpose 4
+cellpose --train --use_gpu --dir truth/ --pretrained_model cyto3 --chan 1 --chan2 2
+```
+
+(`--chan 1 --chan2 2`: Cellpose 3, with a nuclei channel.) The model is
+written to `truth/models/`; give its path as `cellpose: {model: ...}` in the
+config. Cut other crops to judge it (`--seed 1`, another folder): scored on
+the crops it was trained on, any model looks good.
+
 ## Using the corrections
 
 The workbooks and tables are always read *with* the decisions applied:

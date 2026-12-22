@@ -617,6 +617,8 @@ def run_status(cfgs: list[dict], multi: dict | None) -> dict:
     for seg, cfg in zip(status["segmentations"], cfgs):
         # A single run's Snakemake works in the workflow folder.
         seg["failures"] = failures(cfg, workflow_dir if multi is None else None)
+    report = work / "report.html"
+    status["report"] = str(report) if report.exists() else None
     if multi is None:
         return status
     work = Path(cfgs[0]["work_dir"])
@@ -662,8 +664,6 @@ def run_status(cfgs: list[dict], multi: dict | None) -> dict:
             }
         )
     status["relations"] = relations
-    report = work / "report.html"
-    status["report"] = str(report) if report.exists() else None
     bundle = multi.get("bundle", {})
     if bundle is not False:
         fmt = (bundle or {}).get("format") or "zip"

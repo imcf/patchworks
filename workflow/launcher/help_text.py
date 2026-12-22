@@ -321,7 +321,22 @@ HELP = {
     "PlantSeg, `cuda12` for GPU steps, `default` otherwise.",
     "what_to_run": "**Everything**: convert, segment, merge (and relate). "
     "**Convert only**: just the conversion, so you can check and plan "
-    "before segmenting; a later full run goes straight on.",
+    "before segmenting; a later full run goes straight on. "
+    "**Many images**: these settings on every image you name, each with its "
+    "own results folder, then a page comparing them.",
+    "batch_images": "One path or glob per line, on the cluster. Put a name "
+    "and `=` in front to group images by condition on the comparison page. "
+    "For images stored as folders of TIFF planes, name the folders.\n\n"
+    "Example:\n\n`control = /data/day3/*.czi`\n\n`treated = /data/day18/*.czi`",
+    "batch_output": "Each image gets a folder in it, named after its file, "
+    "with everything a single run makes; `compare.html` and `compare.csv` "
+    "are beside them.\n\nExample: `/scratch/me/experiment_12`",
+    "batch_at_once": "Images whose jobs are submitted at the same time. More "
+    "fill the queue better while one converts, but need more of the "
+    "controller job's memory (about 1 GB per segmentation).\n\nExample: `3`",
+    "batch_series": "Each image is a movie: every timepoint is segmented as "
+    "an image of its own, then objects are followed from one to the next "
+    "(`tracks_<labels>.csv`).",
     "run_mode": "**Dry run**: list what would run, start nothing. "
     "**Controller as a SLURM job** (the usual): a small 1-CPU job submits "
     "and follows the GPU jobs; you can close the browser. **On the login "

@@ -98,6 +98,11 @@ pixi run slurm --configfile $C   # on the cluster: submits and follows the jobs
 pixi run status $C               # how far it got (from another shell)
 ```
 
+To choose settings, `pixi run tune $C --set threshold=0.03,0.05` shows them
+[side by side on one tile](review.md#what-kind-of-mistakes-and-are-new-settings-better).
+For a folder of images, conditions or a time series, see
+[Many images](batch.md).
+
 The dry run checks the whole config first (unknown keys, wrong values,
 packages the environment lacks), so a mistake shows in seconds rather
 than after the conversion. Run `slurm` in `tmux` on the login node: it
@@ -272,13 +277,14 @@ tables stay current.
 **OME-Zarr version** — `ngff_version: "auto"` writes 0.5 (zarr v3). Set
 `"0.4"` (zarr v2, no sharding) for a reader that cannot read 0.5 yet.
 
-**The report** — a multi run ends by writing each object's parents, children
-and position into its label image's metadata (for napari's hover), checking
+**The report** — a run ends by writing each object's values (after a multi
+run's relations, with parents, children and position) into its label image's
+metadata, for napari's hover, checking
 the store against the OME-Zarr spec, and putting the results on one page,
 `work_dir/report.html`: counts, volumes and lengths, whether the tiling
 shows, what sits in what, the review, and a picture of each label image. It
-opens anywhere, with nothing beside it. After a review, or for a single
-run: `pixi run report work_dir/image.zarr`.
+opens anywhere, with nothing beside it. After a review, write it again with
+`pixi run report work_dir/image.zarr`.
 
 **One file to copy** — a multi run ends with `image.zarr.zip`; for a single
 run, `pixi run zip --store image.zarr`. zarr, napari and patchworks read

@@ -2415,6 +2415,7 @@ def test_every_setting_is_listed_where_it_belongs():
         "gpu_memory_gb",
         "tiles_per_job",
         "sequence_pattern",
+        "timepoint",
         "reuse_pyramid",
         "convert_chunks",
         "shard",

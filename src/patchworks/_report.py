@@ -14,6 +14,7 @@ import base64
 import datetime as _dt
 import html
 import logging
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -628,7 +629,8 @@ def run_report(
         + "".join(sections)
         + f"<section><h2>The store</h2>{check}</section></main></body></html>"
     )
-    tmp = out.with_name(out.name + ".tmp")
+    # Its own name: two runs of one work_dir may end together.
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
     tmp.write_text(page, encoding="utf-8")
     tmp.replace(out)
     return out

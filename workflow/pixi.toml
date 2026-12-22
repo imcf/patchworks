@@ -100,6 +100,8 @@ multi-dry = "python scripts/run_multi.py -n"
 multi = "python scripts/run_multi.py"
 multi-slurm = "python scripts/run_multi.py --profile profile/slurm"
 check = "python scripts/check.py" # <config or multi config>: before running
+batch = "python scripts/batch.py" # <batch.yaml>: many images, the same settings
+tune = "python scripts/tune.py" # <config> --set threshold=0.03,0.05: values side by side on one tile
 fetch = "python scripts/fetch_models.py" # <config or multi config>: models, on the login node
 channels = "python scripts/channels.py" # <config>: a picture per channel, once converted
 status = "python scripts/status.py" # <config or multi config>: how far it got

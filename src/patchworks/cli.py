@@ -498,6 +498,125 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compare(args: argparse.Namespace) -> int:
+    """Run `patchworks compare`: several images on one page.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: runs, out.
+
+    Returns
+    -------
+    int
+        1 when no image could be read.
+    """
+    from ._compare import compare_runs, find_runs
+
+    page, rows = compare_runs(find_runs(args.runs), args.out)
+    print(page)
+    return 0 if rows else 1
+
+
+def _cmd_track(args: argparse.Namespace) -> int:
+    """Run `patchworks track`: follow objects through a time series.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: runs, labels, max_distance, gap, out.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._compare import find_runs
+    from ._tracks import track
+
+    runs = find_runs(args.runs)
+    if len({r["image"] for r in runs if r["timepoint"] is not None}) > 1:
+        print("these are several time series: name one", file=sys.stderr)
+        return 1
+    tracks = track(
+        [r["store"] for r in runs],
+        args.labels,
+        max_distance=args.max_distance,
+        gap=args.gap,
+    )
+    out = args.out or f"tracks_{args.labels}.csv"
+    tracks.to_csv(out, index=False)
+    n = tracks["track_id"].nunique()
+    whole = int((tracks.groupby("track_id").size() == len(runs)).sum())
+    print(
+        f"{out}: {n:,} tracks over {len(runs)} timepoints, {whole:,} of them "
+        "present throughout"
+    )
+    return 0
+
+
+def _cmd_crops(args: argparse.Namespace) -> int:
+    """Run `patchworks crops`: pieces of an image to correct by hand.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: store, labels, out, number, size, depth, channels,
+        seed.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._truth import write_crops
+
+    written = write_crops(
+        args.store,
+        args.labels,
+        args.out,
+        n=args.number,
+        size=args.size,
+        depth=args.depth,
+        channels=args.channels,
+        seed=args.seed,
+    )
+    print(
+        f"{len(written)} crops in {args.out}. Correct every *_masks.tif, then\n"
+        f"  patchworks score {args.out}\n"
+        "says how right the segmentation is"
+        + (
+            ", and\n"
+            f"  cellpose --train --use_gpu --dir {args.out} "
+            "--pretrained_model <model>\n"
+            "trains Cellpose on them."
+            if args.depth == 1
+            else "."
+        )
+    )
+    return 0
+
+
+def _cmd_score(args: argparse.Namespace) -> int:
+    """Run `patchworks score`: a segmentation against corrected crops.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: crops, store, labels, iou, json.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._truth import format_scores, score_crops
+
+    scores = score_crops(args.crops, args.store, args.labels, args.iou)
+    print(json.dumps(dict(scores)) if args.json else format_scores(scores))
+    return 0
+
+
 def _cmd_fix_metadata(args: argparse.Namespace) -> int:
     """Run `patchworks fix-metadata`: repair NGFF metadata, name channels.
 
@@ -1077,6 +1196,88 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-pictures", action="store_true", help="numbers and charts only"
     )
     p.set_defaults(func=_cmd_report)
+
+    p = sub.add_parser(
+        "compare",
+        help="several images on one page, grouped by condition: counts, "
+        "sizes, what sits in what",
+    )
+    p.add_argument(
+        "runs",
+        nargs="+",
+        metavar="[CONDITION=]PATH",
+        help="an image.zarr, a run's work_dir, or a folder of them",
+    )
+    p.add_argument(
+        "--out",
+        default=".",
+        metavar="FOLDER",
+        help="where compare.html and compare.csv go (default: here)",
+    )
+    p.set_defaults(func=_cmd_compare)
+
+    p = sub.add_parser(
+        "track",
+        help="follow the objects of a time series, segmented one timepoint "
+        "at a time",
+    )
+    p.add_argument(
+        "runs",
+        nargs="+",
+        help="the series' folder from a batch, or its images in order",
+    )
+    p.add_argument("--labels", required=True, help="the label image")
+    p.add_argument(
+        "--max-distance",
+        type=float,
+        metavar="UM",
+        help="farthest an object moves between two timepoints (default: "
+        "the objects' median diameter)",
+    )
+    p.add_argument(
+        "--gap",
+        type=int,
+        default=1,
+        help="timepoints an object may be missing from (default 1)",
+    )
+    p.add_argument("--out", metavar="FILE", help="default: tracks_LABELS.csv")
+    p.set_defaults(func=_cmd_track)
+
+    p = sub.add_parser(
+        "crops",
+        help="pieces of the image and its labels, to correct by hand: the "
+        "truth for score, and training images for Cellpose",
+    )
+    p.add_argument("store")
+    p.add_argument("labels", help="the label image, e.g. cells")
+    p.add_argument("--out", required=True, metavar="FOLDER")
+    p.add_argument("-n", "--number", type=int, default=8)
+    p.add_argument("--size", type=int, default=512, help="pixels in y and x")
+    p.add_argument(
+        "--depth", type=int, default=1, help="planes (1: for training)"
+    )
+    p.add_argument(
+        "--channels",
+        type=int,
+        nargs="+",
+        help="default: the ones the labels were made from",
+    )
+    p.add_argument("--seed", type=int, default=0, help="other crops")
+    p.set_defaults(func=_cmd_crops)
+
+    p = sub.add_parser(
+        "score",
+        help="how right a segmentation is, against corrected crops: missed, "
+        "split, merged and invented objects",
+    )
+    p.add_argument("crops", help="a folder from `patchworks crops`, corrected")
+    p.add_argument(
+        "--store", help="another run of the same image (default: the crops')"
+    )
+    p.add_argument("--labels", help="another label image")
+    p.add_argument("--iou", type=float, default=0.5)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_score)
 
     p = sub.add_parser(
         "fix-metadata",

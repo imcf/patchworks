@@ -1,0 +1,26 @@
+# Many images with the same settings, then a page comparing them.
+#   pixi run batch this.yaml -n
+#   pixi run batch this.yaml --profile profile/slurm
+#   pixi run batch this.yaml --status
+
+# A run config or a multi config: its input and work_dir are not used.
+config: config/multi.yaml
+
+# Each image gets a folder in it, named after its file.
+output: /path/to/results
+
+images:
+- input: /path/to/day3/*.czi
+  group: day 3 # the condition, for the comparison
+- input: /path/to/day18/*.czi
+  group: day 18
+  name: "{folder}_{name}" # when two files have the same name
+# - input: /path/to/movie.nd2
+#   timepoints: all # or a list: [0, 1, 2]
+
+# at_once: 1 # images running at the same time
+
+# How the objects of a time series are followed (false: not at all).
+# track:
+#   max_distance: 5 # micrometers between two timepoints; default: their size
+#   gap: 1 # timepoints an object may be missing from

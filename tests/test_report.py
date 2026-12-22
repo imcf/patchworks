@@ -160,3 +160,17 @@ def test_run_multi_reports_before_it_packs(tmp_path, monkeypatch, capsys):
     )
     run_multi._run_finish("/w", "/w/image.zarr", tmp_path, None)
     assert "the results themselves are complete" in capsys.readouterr().out
+
+
+def test_a_single_run_ends_with_the_report_and_a_multi_run_writes_one():
+    workflow = SCRIPTS.parent
+    smk = (workflow / "rules" / "report.smk").read_text()
+    assert "finish.py" in smk and "labels.done" in smk
+    # Snakemake puts code of its own before a script's first line
+    assert "from __future__" not in (SCRIPTS / "finish.py").read_text()
+    src = (SCRIPTS / "run_multi.py").read_text()
+    assert src.count('"PATCHWORKS_MULTI": "1"') == 2
+    assert (
+        'os.environ.get("PATCHWORKS_MULTI")'
+        in (workflow / "Snakefile").read_text()
+    )
