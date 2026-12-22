@@ -899,3 +899,29 @@ def test_merge_can_write_one_shard_per_tile(tmp_path):
             assert arr.shards is None
     np.testing.assert_array_equal(results[True], results[False])
     assert set(np.unique(results[True]).tolist()) == {0, 1, 2, 3}
+
+
+def test_finish_tile_removes_stale_partial_when_retried_empty(tmp_path):
+    """A retried tile with no labels must drop any older partial sums file."""
+    from patchworks import spatial_tiles
+    from patchworks._distributed import finish_tile, read_tile
+
+    stage = str(tmp_path / "stage.zarr")
+    parts = tmp_path / "parts"
+    tile_shape = (2, 8, 8)
+    create_stage(stage, (2, 16, 8), tile_shape)
+    img = np.zeros((2, 16, 8), dtype="uint16")
+    img[:, 2:6, 2:6] = 10
+
+    tile = read_tile(img, 0, tile_shape=tile_shape, overlap=0)
+    # First attempt writes non-empty labels and creates 0.npz.
+    non_empty = np.ones(tile.block.shape, dtype="int32")
+    assert finish_tile(tile, non_empty, stage, parts_dir=parts) == 1
+    partial_file = parts / "0.npz"
+    assert partial_file.exists()
+
+    # Second attempt produces empty labels: 0.npz must not linger.
+    empty = np.zeros(tile.block.shape, dtype="int32")
+    assert finish_tile(tile, empty, stage, parts_dir=parts) == 0
+    assert not partial_file.exists()
+    assert len(spatial_tiles((2, 16, 8), tile_shape)) == 2

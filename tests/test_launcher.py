@@ -2773,7 +2773,7 @@ def test_the_tunnel_has_a_connection_of_its_own(tmp_path):
     assert urllib.request.urlopen(url).read() == b"through its own connection"
     assert opened[-1] == "own 1"
     tunnel.close()
-    assert closed == ["own 1"]
+    assert closed == ["own 0", "own 1"]
     httpd.shutdown()
 
 
@@ -2978,3 +2978,50 @@ def test_a_loaded_config_shows_what_simple_would_hide():
         "advanced_overlap",
         "advanced_cellpose_more",
     }
+
+
+def test_controller_job_script_rejects_multiline_slurm_directives():
+    """Newlines or NULs in SLURM directive values must raise ValueError."""
+    import pytest
+
+    for field in ("mem", "time", "partition", "qos", "account", "gres"):
+        for bad in ("gpu\n#SBATCH --foo", "val\r", "val\x00"):
+            with pytest.raises(ValueError, match="single line"):
+                core.controller_job_script("run", **{field: bad})
+
+
+def test_serve_command_runs_setsid_before_nohup():
+    """Login-node serve starts a new session before nohup so it outlives SSH."""
+    cmd = core.serve_command(
+        "/w", "true", "/w/image.zarr", "/w/serve.log", in_job=False
+    )
+    assert cmd.startswith("setsid nohup ")
+
+
+def test_stop_neuroglancer_kills_process_group_and_clears_state():
+    """_stop_neuroglancer closes the tunnel, kills the pgid quoted, and clears state."""
+    import shlex
+    import types
+
+    source = (ROOT / "workflow/launcher/app.py").read_text()
+    start = source.index("def _stop_neuroglancer(")
+    end = source.index("\ndef _free_local_port(")
+    closed = []
+    cmds = []
+    tunnels = {"l": types.SimpleNamespace(close=lambda: closed.append("l"))}
+    fake_st = types.SimpleNamespace(
+        session_state={"neuroglancer": {"log": "l"}}
+    )
+    namespace: dict = {
+        "shlex": shlex,
+        "_tunnels": lambda: tunnels,
+        "get_client": lambda: "client",
+        "run": lambda c, cmd, timeout=30: cmds.append(cmd),
+        "st": fake_st,
+    }
+    exec(source[start:end], namespace)
+
+    namespace["_stop_neuroglancer"]({"log": "l", "pid": "123 456"})
+    assert closed == ["l"]
+    assert cmds == ["kill -- -'123 456'"]
+    assert "neuroglancer" not in fake_st.session_state

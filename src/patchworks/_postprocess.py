@@ -19,7 +19,7 @@ Usage
 from __future__ import annotations
 
 from functools import partial
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 
@@ -205,7 +205,10 @@ def _run_fill_holes(
 
 
 def open_labels(
-    fn: Callable[[np.ndarray], np.ndarray], radius: int = 1
+    fn: Callable[[np.ndarray], np.ndarray],
+    radius: int | Sequence[int] = 1,
+    *,
+    per_plane: bool = False,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Wrap a segmentation callable to remove thin spurs from its objects.
 
@@ -220,22 +223,40 @@ def open_labels(
     ----------
     fn : Callable[[np.ndarray], np.ndarray]
         Any segmentation function with the `tile_process` contract.
-    radius : int, optional
-        Structuring-element radius in voxels (a `2r+1` cube). `<= 0`
-        returns *fn* unwrapped.
+    radius : int or sequence of int, optional
+        Structuring-element radius in voxels (a `2r+1` box), either one
+        scalar or one per axis. Scalar `<= 0` or all-zero returns *fn*
+        unwrapped.
+    per_plane : bool, optional
+        When True and *radius* is a scalar on a 3-D tile, open each plane
+        independently (`(0, r, r)`) instead of eroding across z (default
+        False).
 
     Returns
     -------
     Callable[[np.ndarray], np.ndarray]
         Picklable function ready for `tile_process`/`stage_tile`.
     """
-    if radius <= 0:
-        return fn
-    return partial(_run_open, fn=fn, radius=int(radius))
+    if isinstance(radius, (int, np.integer)):
+        r_scalar = int(radius)
+        if r_scalar <= 0:
+            return fn
+        rad: int | tuple[int, ...] = r_scalar
+    else:
+        radii = tuple(int(r) for r in radius)
+        if any(r < 0 for r in radii):
+            raise ValueError(f"radius must be non-negative, got {radii}")
+        if not any(radii):
+            return fn
+        rad = radii
+    return partial(_run_open, fn=fn, radius=rad, per_plane=per_plane)
 
 
 def _run_open(
-    block: np.ndarray, fn: Callable[[np.ndarray], np.ndarray], radius: int
+    block: np.ndarray,
+    fn: Callable[[np.ndarray], np.ndarray],
+    radius: int | tuple[int, ...],
+    per_plane: bool = False,
 ) -> np.ndarray:
     """Run *fn* on a tile, then open each object on its own.
 
@@ -245,9 +266,12 @@ def _run_open(
         The tile.
     fn : callable
         The segmentation function.
-    radius : int
+    radius : int or tuple of int
         The opening's radius in voxels: protrusions thinner than about
         twice that are cut off. A one-voxel-thick axis gets none.
+    per_plane : bool, optional
+        When True and *radius* is an int on a 3-D label tile, zero the
+        first axis's radius so planes open independently.
 
     Returns
     -------
@@ -257,19 +281,32 @@ def _run_open(
     from scipy import ndimage as ndi
 
     labels = np.asarray(fn(block))
+    if isinstance(radius, int):
+        rad = (
+            (0, radius, radius)
+            if per_plane and labels.ndim == 3
+            else (radius,) * labels.ndim
+        )
+    else:
+        if len(radius) != labels.ndim:
+            raise ValueError(
+                f"radius has {len(radius)} entries but labels are {labels.ndim}-D"
+            )
+        rad = radius
     # No extent along a one-voxel-thick axis: a 2-D tile stored as
     # (1, y, x) would otherwise be eroded away entirely through z.
-    footprint = np.ones(
-        tuple(1 if n == 1 else 2 * radius + 1 for n in labels.shape), bool
-    )
+    rad = tuple(0 if n == 1 else r for r, n in zip(rad, labels.shape))
+    if not any(rad):
+        return labels
+    footprint = np.ones(tuple(2 * r + 1 for r in rad), bool)
     out = np.zeros_like(labels)
     for i, box in enumerate(ndi.find_objects(labels), start=1):
         if box is None:
             continue
         # Pad the box so the opening sees background around the object.
         padded = tuple(
-            slice(max(0, s.start - radius), min(n, s.stop + radius))
-            for s, n in zip(box, labels.shape)
+            slice(max(0, s.start - r), min(n, s.stop + r))
+            for s, r, n in zip(box, rad, labels.shape)
         )
         mask = labels[padded] == i
         kept = ndi.binary_opening(mask, structure=footprint) & mask
@@ -386,6 +423,8 @@ def absorb_fragments(
     if min_voxels <= 1:
         return labels
     out = labels.copy()
+    if out.size == 0:
+        return out
     edge = np.zeros(int(out.max()) + 1, bool)
     for ax in range(out.ndim):
         if out.shape[ax] > 1:  # a single plane is not an edge

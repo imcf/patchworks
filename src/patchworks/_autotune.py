@@ -47,11 +47,20 @@ def object_f1(a: np.ndarray, b: np.ndarray, iou: float = 0.5) -> float:
     na, nb = len(a_area), len(b_area)
     if na + nb == 0:
         return 1.0
-    tp = sum(
-        1
+    scored = [
+        (c / (a_area[ai] + b_area[bi] - c), ai, bi)
         for (ai, bi), c in zip(pairs.tolist(), inter.tolist())
         if c / (a_area[ai] + b_area[bi] - c) > iou
-    )
+    ]
+    scored.sort(key=lambda t: t[0], reverse=True)
+    used_a: set[int] = set()
+    used_b: set[int] = set()
+    tp = 0
+    for _, ai, bi in scored:
+        if ai not in used_a and bi not in used_b:
+            used_a.add(ai)
+            used_b.add(bi)
+            tp += 1
     return 2 * tp / (na + nb)
 
 

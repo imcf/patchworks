@@ -290,3 +290,27 @@ def test_a_relation_records_the_parent_labels_it_was_made_from(
     with caplog.at_level("WARNING"):
         Review(store2, names=["nuclei_labels", "cyto_labels"])
     assert "position rule" not in caplog.text
+
+
+def test_2d_parent_uses_uniform_rectangle_halfwidth_for_lateral_depth(tmp_path):
+    """A 2-D rectangular cell uses 3*var (not 3-D's 2*var) so lateral edges sit at radial ~1.0."""
+    # Cell 1 spans y=0..40 (height 40, apical=+y), x=0..40 (width 40).
+    # Child near lateral edge (x=36..40, rel_x=+18 -> radial ~0.9), y=18..22 (axial ~0).
+    shape = (40, 40)
+    cells = np.ones(shape, "int32")
+    cil = np.zeros(shape, "int32")
+    cil[18:22, 36:40] = 1
+    store = to_ome_zarr(
+        np.ones(shape, "uint16"), tmp_path / "c2d.zarr", axes="yx", n_levels=1
+    )
+    for name, lab in (("cells", cells), ("cil", cil)):
+        write_labels(store, lab, name=name, progress=False)
+        compute_table(store, name)
+    relate_tables(store, "cil", "cells")
+    rv = Review(store, position={"cil": {"parent": "cells", "apical": "+y"}})
+    df = rv.effective("cil")
+    # Child base nearest centre (20, 20) is at x=36 (rel_x=16, normalized=16/20=0.8).
+    # With 2-D factor 3: across = 20, radial = 0.8 -> 1 - radial = 0.2 (lateral).
+    # Note bug (factor 2): across = sqrt(2/3)*20 = 16.3, radial = 0.98.
+    assert df.loc[1, "position"] == "lateral"
+    assert df.loc[1, "position_radial"] == pytest.approx(16 / 20, abs=0.05)

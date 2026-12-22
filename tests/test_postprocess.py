@@ -121,3 +121,22 @@ def test_absorb_fragments_folds_slivers_into_their_cells():
     assert out[5, 19:21, 38].tolist() == [0, 0]
     assert out[0, 0, 0] == 6
     assert set(np.unique(out)) == {0, 1, 2, 6}
+
+
+def test_absorb_fragments_empty_and_open_labels_per_plane():
+    """absorb_fragments handles empty arrays and open_labels per_plane keeps 1-plane objects."""
+    from patchworks import absorb_fragments, open_labels
+
+    empty = np.empty((0, 0), dtype="int32")
+    assert absorb_fragments(empty, min_voxels=5).shape == (0, 0)
+
+    stack = np.zeros((4, 16, 16), dtype="int32")
+    stack[1, 4:10, 4:10] = 1  # only 1 plane thick in z
+    stack[1, 7, 10:14] = 1  # XY spur
+    out_plane = open_labels(lambda t: stack.copy(), radius=1, per_plane=True)(
+        stack
+    )
+    out_tuple = open_labels(lambda t: stack.copy(), radius=(0, 1, 1))(stack)
+    for out in (out_plane, out_tuple):
+        assert (out[1, 5:9, 5:9] == 1).all()
+        assert not out[1, 7, 10:14].any()

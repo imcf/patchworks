@@ -1210,6 +1210,16 @@ def controller_job_script(
     str
         The script.
     """
+    for flag, value in (
+        ("mem", mem),
+        ("time", time),
+        ("partition", partition),
+        ("qos", qos),
+        ("account", account),
+        ("gres", gres),
+    ):
+        if any(c in str(value) for c in ("\n", "\r", "\x00")):
+            raise ValueError(f"invalid SLURM {flag}: must be a single line")
     lines = [
         "#!/bin/bash -l",
         f"#SBATCH --cpus-per-task={cpus}",
@@ -4014,7 +4024,7 @@ def serve_command(
     inner = inner_command(workflow_dir, setup_cmd, serve)
     if not in_job:
         return (
-            f"nohup setsid bash -c {shlex.quote(inner)} > {shlex.quote(log)} "
+            f"setsid nohup bash -c {shlex.quote(inner)} > {shlex.quote(log)} "
             "2>&1 < /dev/null & echo PID:$!"
         )
     args = [

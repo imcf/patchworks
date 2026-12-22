@@ -57,3 +57,17 @@ def test_objects_chopped_at_seams_are_reported(tmp_path, caplog):
     assert x["ratio"] > 2
     assert any(f["axis"] == 2 for f in report["worst_seams"][:5])
     assert "the tiling shows" in caplog.text
+
+
+def test_different_labels_touching_seam_count_as_orphans(tmp_path):
+    """Un-joined splits across a seam in packed tissue must report as orphans."""
+    from patchworks._seams import _orphans
+
+    labels = np.ones((1, 16, 32), dtype="int32")
+    labels[:, :, 16:] = 2
+    assert _orphans(labels[0, :, 15], labels[0, :, 16], min_voxels=4) == (1, 1)
+
+    report = seam_report(_store(tmp_path, labels, "split.zarr"), (1, 16, 16))
+    x = report["axes"][2]
+    assert x["seam_rate"] == 1.0
+    assert x["interior_rate"] == 0.0

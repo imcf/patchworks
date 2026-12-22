@@ -320,6 +320,15 @@ class _Properties:
         bytes or None
             JSON; None without a current table.
         """
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return None
+        labels_dir = Path(self.store, "labels").resolve()
+        try:
+            candidate = (labels_dir / name).resolve()
+        except OSError:
+            return None
+        if candidate.parent != labels_dir or not candidate.is_dir():
+            return None
         with self._lock:
             if name not in self._info:
                 from ._properties import (
@@ -430,8 +439,13 @@ class _Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(path.split("?", 1)[0])
         # Already decoded: quote again for the parent, which decodes.
         stripped = "/" + path[len(f"/{self.token}/") :]
-        real = super().translate_path(urllib.parse.quote(stripped))
-        inside = os.path.join(self.directory, self.store_name) + os.sep
+        real = os.path.realpath(
+            super().translate_path(urllib.parse.quote(stripped))
+        )
+        inside = (
+            os.path.realpath(os.path.join(self.directory, self.store_name))
+            + os.sep
+        )
         if not path.startswith(prefix) or not real.startswith(inside):
             # Somewhere that is not a file: a 404, whatever it asks for.
             return os.path.join(self.directory, f".{self.token}", "missing")
@@ -481,12 +495,13 @@ class _Handler(SimpleHTTPRequestHandler):
         self.close_connection = True
         self.end_headers()
         try:
-            while True:
-                block = resp.read1(65536)
-                if not block:
-                    break
-                self.wfile.write(block)
-                self.wfile.flush()
+            if self.command != "HEAD":
+                while True:
+                    block = resp.read1(65536)
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    self.wfile.flush()
         except OSError:
             pass  # the browser went away
         finally:
@@ -501,9 +516,24 @@ class _Handler(SimpleHTTPRequestHandler):
             return None
         return super().do_GET()
 
-    def _properties(self) -> bool:
+    def do_HEAD(self) -> None:  # noqa: N802
+        """Headers for a file, a small chunk, properties, or the viewer."""
+        if self._to_viewer():
+            return self._proxy()
+        if self._properties(send_body=False) or self._rechunked(
+            send_body=False
+        ):
+            return None
+        return super().do_HEAD()
+
+    def _properties(self, *, send_body: bool = True) -> bool:
         """Answer a label image's per-object values,
         `/<token>/<store>/.properties/<name>/info`.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
 
         Returns
         -------
@@ -517,7 +547,11 @@ class _Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
         if not (path.startswith(prefix) and path.endswith("/info")):
             return False
-        body = self.properties.info(path[len(prefix) : -len("/info")])
+        name = path[len(prefix) : -len("/info")]
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return True
+        body = self.properties.info(name)
         if body is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return True
@@ -525,12 +559,18 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
         return True
 
-    def _rechunked(self) -> bool:
+    def _rechunked(self, *, send_body: bool = True) -> bool:
         """Answer from :attr:`rechunked` when the path is an array's
         metadata or one of its chunks.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
 
         Returns
         -------
@@ -563,7 +603,8 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
         return True
 
     def do_POST(self) -> None:  # noqa: N802
@@ -835,7 +876,7 @@ def _contrast(coarse, axes: str, channel: int) -> tuple[float, float]:
     if not values.size:
         return 0.0, 1.0
     lo, hi = (float(v) for v in np.percentile(values, [1, 99.9]))
-    return lo, max(hi, lo + 1)
+    return lo, hi if hi > lo else lo + 1.0
 
 
 def start_viewer(state: dict) -> tuple[str, str] | None:

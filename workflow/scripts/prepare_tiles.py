@@ -25,6 +25,7 @@ from _pw import (
     check_overlap,
     resolve_overlap,
     halo_path,
+    parts_path,
     prepared_settings,
     resolve_tile_shape,
     check_seed_labels,
@@ -164,8 +165,9 @@ thresholds = image_wide_kwargs(
 if thresholds:
     print(f"[patchworks] image-wide thresholds for every tile: {thresholds}")
 
-# Halo strips from an earlier run describe tiles that no longer exist.
+# Halo strips and partial tables from an earlier run describe tiles that no longer exist.
 shutil.rmtree(halo_path(work_dir, label_name), ignore_errors=True)
+shutil.rmtree(parts_path(work_dir, label_name), ignore_errors=True)
 
 Path(work_dir, label_name, "tiles.json").write_text(
     json.dumps(

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 from functools import partial
 from typing import Any, Callable
 
@@ -555,6 +556,9 @@ def plantseg_fn(
     return partial(_run, cfg=cfg)
 
 
+_standardization_lock = threading.Lock()
+
+
 @contextlib.contextmanager
 def _fixed_standardization(stats):
     """Make PlantSeg standardize with *stats* instead of each input's own.
@@ -578,14 +582,20 @@ def _fixed_standardization(stats):
     )
 
     mean, std = stats
-    original = prediction.get_test_augmentations
-    prediction.get_test_augmentations = lambda raw, expand_dims=True: Compose(
-        [Standardize(mean=mean, std=std), ToTensor(expand_dims=expand_dims)]
-    )
-    try:
-        yield
-    finally:
-        prediction.get_test_augmentations = original
+    with _standardization_lock:
+        original = prediction.get_test_augmentations
+        prediction.get_test_augmentations = lambda raw, expand_dims=True: (
+            Compose(
+                [
+                    Standardize(mean=mean, std=std),
+                    ToTensor(expand_dims=expand_dims),
+                ]
+            )
+        )
+        try:
+            yield
+        finally:
+            prediction.get_test_augmentations = original
 
 
 def _zoom_to(img: np.ndarray, shape: tuple[int, ...], order: int = 1):
@@ -669,6 +679,7 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     fit_key = (cfg["model"], cfg["model_id"], cfg["config_path"], cfg["device"])
     if fit_key in _fitting_patch:
         patch = tuple(min(p, f) for p, f in zip(patch, _fitting_patch[fit_key]))
+    initial_patch = patch
 
     def _predict():
         """Predict, shrinking the patch after each GPU out-of-memory.
@@ -678,7 +689,7 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
         np.ndarray
             The prediction.
         """
-        nonlocal patch
+        cur_patch = initial_patch
         while True:
             oom = None
             try:
@@ -688,14 +699,14 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
                         input_layout=layout,
                         model_name=cfg["model"],
                         model_id=cfg["model_id"],
-                        patch=patch,
+                        patch=cur_patch,
                         device=cfg["device"],
                         disable_tqdm=True,
                         config_path=cfg["config_path"],
                         model_weights_path=cfg["weights_path"],
                     )
                 if on_gpu:
-                    _fitting_patch[fit_key] = patch
+                    _fitting_patch[fit_key] = cur_patch
                 return result
             except Exception as exc:  # torch's OOM is a RuntimeError subclass
                 if not (on_gpu and _is_gpu_oom(exc)):
@@ -705,11 +716,11 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
             # attempt's tensors alive through the next one.
             gc.collect()
             free_gpu_caches()
-            smaller = smaller_patch(patch)
+            smaller = smaller_patch(cur_patch)
             memory = _gpu_memory()
             if smaller is None:
                 raise RuntimeError(
-                    f"PlantSeg ran out of GPU memory even at patch {patch} "
+                    f"PlantSeg GPU out of memory even at patch {cur_patch} "
                     f"({oom}; GPU: {memory or 'unknown'}). The smallest patch "
                     "needs ~3.5 GB; if this GPU has that much in total, "
                     "another process holds it -- the processes on it (ours "
@@ -718,11 +729,11 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
             logger.warning(
                 "PlantSeg: out of GPU memory at patch %s (GPU: %s), retrying "
                 "at %s",
-                patch,
+                cur_patch,
                 memory or "unknown",
                 smaller,
             )
-            patch = smaller
+            cur_patch = smaller
 
     try:
         # The patch loop handles a GPU too small for the patch; this outer

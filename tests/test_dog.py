@@ -377,3 +377,11 @@ def test_threshold_is_a_fraction_of_the_intensity_range(caplog):
     scaled = dog_label_fn(**kw, intensity_range=(380.0, 3400.0))(img)
     assert scaled.max() == 1
     assert scaled[6, 30, 32] == 1
+
+
+def test_resolve_dup_rev_z_disables_auto_on_2d_tiles():
+    """2-D tiles passed to _resolve_dup_rev_z must turn dup_rev_z off cleanly."""
+    from patchworks.plugins.dog import _resolve_dup_rev_z
+
+    out = _resolve_dup_rev_z({"dup_rev_z": "auto", "wavelength": 520}, (64, 64))
+    assert out["dup_rev_z"] is False

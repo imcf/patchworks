@@ -4084,6 +4084,7 @@ def register_labels(
     shard: ShardSpec = False,
     progress: bool = True,
     n_objects: Union[int, None] = None,
+    sequential_labels: Union[bool, None] = None,
     ngff_version: Union[str, None] = "auto",
     compression: Union[str, None] = None,
     level: int = 0,
@@ -4142,6 +4143,10 @@ def register_labels(
         https://github.com/imcf/napari-chunked-regionprops) can use the
         known id set instead of re-deriving it with a full-volume scan of
         its own.
+    sequential_labels : bool or None, optional
+        Whether label ids are dense `1..n_objects`. `None` (default) writes
+        `True` whenever *n_objects* is given (preserving prior behavior); an
+        explicit boolean overrides that attr.
     ngff_version : str or None, optional
         NGFF version (and therefore zarr format) to write: `"auto"`
         (default) writes 0.5 (zarr v3), while `"0.4"` pins the older, zarr-v2 layout for tools that
@@ -4195,7 +4200,11 @@ def register_labels(
             # patchworks' own hints, not NGFF keys, so they stay at the top level
             # where a consumer can find them without knowing the layout.
             grp.attrs["n_objects"] = int(n_objects)
-            grp.attrs["sequential_labels"] = True
+            grp.attrs["sequential_labels"] = (
+                True if sequential_labels is None else bool(sequential_labels)
+            )
+        elif sequential_labels is not None:
+            grp.attrs["sequential_labels"] = bool(sequential_labels)
         write_provenance(grp, provenance)
 
         labels_grp = _open_group(f"{store}/labels")

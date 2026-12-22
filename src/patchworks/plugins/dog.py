@@ -35,6 +35,7 @@ docs/guide/custom_segmentation.md), use the
 from __future__ import annotations
 
 import logging
+import threading
 from functools import partial
 from typing import Any, Callable
 
@@ -319,10 +320,11 @@ _RUN_KEYS = (
 )
 # Per process: cudaDecon keeps one global context, so one cached state.
 _decon_state: dict[str, Any] = {}
+_decon_lock = threading.Lock()
 
 
-def _drop_decon_state() -> None:
-    """Release cudaDecon's context and forget the cache (OOM, process end)."""
+def _drop_decon_state_unlocked() -> None:
+    """Release cudaDecon's state without acquiring `_decon_lock`."""
     if _decon_state.get("ctx_key") is not None:
         try:
             import pycudadecon
@@ -336,6 +338,12 @@ def _drop_decon_state() -> None:
         import shutil
 
         shutil.rmtree(otf_dir, ignore_errors=True)
+
+
+def _drop_decon_state() -> None:
+    """Release cudaDecon's context and forget the cache (OOM, process end)."""
+    with _decon_lock:
+        _drop_decon_state_unlocked()
 
 
 # cudaDecon's C functions take these as integers; a config or form gives
@@ -393,34 +401,36 @@ def _cached_decon(img: np.ndarray, kwargs: dict[str, Any]) -> np.ndarray:
     known = {"psf", *_OTF_KEYS, *_INIT_KEYS, *_RUN_KEYS}
     psf = kwargs.get("psf")
     if not isinstance(psf, (str, os.PathLike)) or set(kwargs) - known:
-        return pycudadecon.decon(images=img, **kwargs)
+        with _decon_lock:
+            return pycudadecon.decon(images=img, **kwargs)
 
     otf_kw = {k: kwargs[k] for k in _OTF_KEYS if k in kwargs}
     otf_key = (str(psf), repr(sorted(otf_kw.items())))
-    if _decon_state.get("otf_key") != otf_key:
-        import tempfile
-
-        _drop_decon_state()
-        otf_dir = tempfile.mkdtemp(prefix="pws_otf_")
-        path = os.path.join(otf_dir, "otf.tif")
-        pycudadecon.make_otf(str(psf), path, **otf_kw)
-        _decon_state.update(otf_key=otf_key, otf_path=path, otf_dir=otf_dir)
-        if not _decon_state.get("atexit"):
-            import atexit
-
-            atexit.register(_drop_decon_state)
-            _decon_state["atexit"] = True
-
     init_kw = {k: kwargs[k] for k in _INIT_KEYS if k in kwargs}
     ctx_key = (tuple(img.shape), otf_key, repr(sorted(init_kw.items())))
-    if _decon_state.get("ctx_key") != ctx_key:
-        if _decon_state.get("ctx_key") is not None:
-            pycudadecon.rl_cleanup()
-        pycudadecon.rl_init(img.shape, _decon_state["otf_path"], **init_kw)
-        _decon_state["ctx_key"] = ctx_key
-    return pycudadecon.rl_decon(
-        img, **{k: kwargs[k] for k in _RUN_KEYS if k in kwargs}
-    )
+    with _decon_lock:
+        if _decon_state.get("otf_key") != otf_key:
+            import tempfile
+
+            _drop_decon_state_unlocked()
+            otf_dir = tempfile.mkdtemp(prefix="pws_otf_")
+            path = os.path.join(otf_dir, "otf.tif")
+            pycudadecon.make_otf(str(psf), path, **otf_kw)
+            _decon_state.update(otf_key=otf_key, otf_path=path, otf_dir=otf_dir)
+            if not _decon_state.get("atexit"):
+                import atexit
+
+                atexit.register(_drop_decon_state)
+                _decon_state["atexit"] = True
+
+        if _decon_state.get("ctx_key") != ctx_key:
+            if _decon_state.get("ctx_key") is not None:
+                pycudadecon.rl_cleanup()
+            pycudadecon.rl_init(img.shape, _decon_state["otf_path"], **init_kw)
+            _decon_state["ctx_key"] = ctx_key
+        return pycudadecon.rl_decon(
+            img, **{k: kwargs[k] for k in _RUN_KEYS if k in kwargs}
+        )
 
 
 def _axial_fwhm_um(wavelength_nm: float, na: float, n: float) -> float:
@@ -472,6 +482,8 @@ def _resolve_dup_rev_z(
     """
     if kwargs.get("dup_rev_z") != "auto":
         return kwargs
+    if len(shape) < 3:
+        return {**kwargs, "dup_rev_z": False}
     fwhm = _axial_fwhm_um(
         float(kwargs.get("wavelength", 520)),
         float(kwargs.get("na", 1.25)),
@@ -480,14 +492,17 @@ def _resolve_dup_rev_z(
     depth = shape[0] * float(kwargs.get("dzdata", 0.5))
     on = depth < 4 * fwhm
     key = (tuple(shape), on)
-    if _decon_state.get("dup_logged") != key:
-        logger.info(
-            "dup_rev_z auto: tile depth %.2f um vs axial FWHM %.2f um -> %s",
-            depth,
-            fwhm,
-            "mirroring in z (tile too shallow for the PSF)" if on else "off",
-        )
-        _decon_state["dup_logged"] = key
+    with _decon_lock:
+        if _decon_state.get("dup_logged") != key:
+            logger.info(
+                "dup_rev_z auto: tile depth %.2f um vs axial FWHM %.2f um -> %s",
+                depth,
+                fwhm,
+                "mirroring in z (tile too shallow for the PSF)"
+                if on
+                else "off",
+            )
+            _decon_state["dup_logged"] = key
     return {**kwargs, "dup_rev_z": on}
 
 

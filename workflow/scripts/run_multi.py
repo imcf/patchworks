@@ -1364,6 +1364,50 @@ def relation_dependencies(
     return deps
 
 
+def order_relations(relations: list[dict], deps: dict[int, int]) -> list[dict]:
+    """Order *relations* topologically so every dependency runs first.
+
+    Preserves the input order among relations whose prerequisites have
+    already been scheduled, supporting multi-hop chains (`a -> b -> c`).
+
+    Parameters
+    ----------
+    relations : list of dict
+        Relation entries.
+    deps : dict of int to int
+        `{i: j}` meaning relation *i* depends on relation *j*.
+
+    Returns
+    -------
+    list of dict
+        Reordered relation entries.
+
+    Raises
+    ------
+    ValueError
+        If *deps* contains a cycle.
+    """
+    n = len(relations)
+    ordered: list[dict] = []
+    done: set[int] = set()
+    remaining = list(range(n))
+    while remaining:
+        progressed = False
+        next_remaining: list[int] = []
+        for i in remaining:
+            dep = deps.get(i)
+            if dep is None or dep in done:
+                ordered.append(relations[i])
+                done.add(i)
+                progressed = True
+            else:
+                next_remaining.append(i)
+        if not progressed:
+            raise ValueError(f"cyclic relation dependencies: {deps}")
+        remaining = next_remaining
+    return ordered
+
+
 #: Marks the run_multi driving a work_dir: {"host", "pid", "started",
 #: "config"}, and "slurm_job" when it runs in one (the launcher's controller).
 DRIVER_FILE = ".run_multi.pid"
@@ -1565,7 +1609,20 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
 
     marker = Path(work_dir) / DRIVER_FILE
     host, me = socket.gethostname(), os.getpid()
-    if marker.exists():
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "host": host,
+            "pid": me,
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "config": str(config),
+            **({"slurm_job": job} if (job := _own_job()) else {}),
+        }
+    )
+
+    try:
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
         try:
             other = json.loads(marker.read_text())
         except (OSError, ValueError):
@@ -1633,23 +1690,30 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
                 "cancel it; if not, delete "
                 f"{marker} and start again."
             )
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(
-        json.dumps(
-            {
-                "host": host,
-                "pid": me,
-                "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "config": str(config),
-                **({"slurm_job": job} if (job := _own_job()) else {}),
-            }
-        )
-    )
+        tmp = marker.with_name(f".{DRIVER_FILE}.{host}.{me}.tmp")
+        tmp.write_text(payload)
+        try:
+            os.replace(tmp, marker)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
+        try:
+            winner = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            winner = {}
+        if winner.get("pid") != me or winner.get("host") != host:
+            sys.exit(
+                f"[run_multi] ERROR: another run_multi raced to claim {work_dir}"
+            )
+    else:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(payload)
 
     def _release():
         """Remove the marker at exit, if it is still this driver's."""
         try:
-            if json.loads(marker.read_text()).get("pid") == me:
+            data = json.loads(marker.read_text())
+            if data.get("pid") == me and data.get("host") == host:
                 marker.unlink()
         except (OSError, ValueError):
             pass
@@ -2365,7 +2429,7 @@ def main() -> None:
     run_relations(
         work_dir,
         image_store,
-        sorted(relations, key=lambda r: relations.index(r) in waiting),
+        order_relations(relations, waiting),
     )
     _finish()
 

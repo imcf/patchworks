@@ -232,3 +232,70 @@ def test_tile_shape_dimensionality_is_checked(tmp_path):
     build_occupancy_map(store, block=(1, 8, 8))
     with pytest.raises(ValueError, match="occupancy map is"):
         tile_occupancy(store, (16, 16), channel=0, threshold=1)
+
+
+def test_2d_and_tzyx_stores_and_right_aligned_block_for_tile(tmp_path):
+    """2-D stores (cyx, yx) and channel-less tzyx work with default blocks."""
+    assert block_for_tile((512, 512)) == (128, 128)
+    assert block_for_tile((64, 64)) == (16, 16)
+
+    # 2-D cyx store with default 3-D block=(1, 128, 128) -> (128, 128) trimmed.
+    cyx = np.zeros((2, 64, 64), "uint16")
+    cyx[1, 40:50, 40:50] = 500
+    s_cyx = str(tmp_path / "cyx.zarr")
+    r_cyx = zarr.open_group(s_cyx, mode="w")
+    r_cyx.create_array(
+        "0", shape=cyx.shape, chunks=(1, 32, 32), dtype="uint16"
+    )[:] = cyx
+    r_cyx.attrs["multiscales"] = [
+        {
+            "datasets": [{"path": "0"}],
+            "axes": [
+                {"name": "c", "type": "channel"},
+                {"name": "y", "type": "space"},
+                {"name": "x", "type": "space"},
+            ],
+        }
+    ]
+    p_cyx = build_occupancy_map(s_cyx)
+    assert tuple(zarr.open_array(p_cyx, mode="r").attrs["block"]) == (128, 128)
+    build_occupancy_map(s_cyx, block=(16, 16), overwrite=True)
+    occ = tile_occupancy(s_cyx, (32, 32), channel=1, threshold=100)
+    assert occ["occupancy"].shape == (2, 2) and occ["n_occupied"] == 1
+
+    # 4-D tzyx store (no channel axis): builds 1 channel map without channel overflow.
+    tzyx = np.zeros((2, 4, 32, 32), "uint16")
+    tzyx[0, 1, 20:25, 20:25] = 800
+    s_tzyx = str(tmp_path / "tzyx.zarr")
+    r_tzyx = zarr.open_group(s_tzyx, mode="w")
+    r_tzyx.create_array(
+        "0", shape=tzyx.shape, chunks=(1, 2, 16, 16), dtype="uint16"
+    )[:] = tzyx
+    r_tzyx.attrs["multiscales"] = [
+        {
+            "datasets": [{"path": "0"}],
+            "axes": [
+                {"name": "t", "type": "time"},
+                {"name": "z", "type": "space"},
+                {"name": "y", "type": "space"},
+                {"name": "x", "type": "space"},
+            ],
+        }
+    ]
+    p_tzyx = build_occupancy_map(s_tzyx, block=(1, 8, 8))
+    arr_t = zarr.open_array(p_tzyx, mode="r")
+    assert arr_t.shape[0] == 1
+    occ_t = tile_occupancy(s_tzyx, (4, 16, 16), channel=0, threshold=100)
+    assert occ_t["n_occupied"] == 1
+
+
+def test_nan_voxels_do_not_poison_occupancy_map(tmp_path):
+    """A NaN voxel in a float store must not suppress signal or poison edge padding."""
+    data = np.zeros((1, 2, 20, 20), "float32")
+    data[0, 0, 18, 18] = 500.0
+    data[0, 0, 19, 19] = np.nan
+    store = _write_store(tmp_path, data)
+    build_occupancy_map(store, block=(1, 8, 8))
+    info = tile_occupancy(store, (2, 10, 10), channel=0, threshold=100.0)
+    assert info["occupancy"][0, 1, 1]
+    assert info["n_occupied"] == 1

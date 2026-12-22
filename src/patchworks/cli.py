@@ -176,10 +176,12 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
         # One intensity range for every tile, not each tile's own percentiles
         # (which give neighbouring tiles different contrast).
         image_range = None
-        if args.normalize == "image" and args.channel is not None:
+        if args.normalize == "image":
             from ._intensity import intensity_range
 
-            image_range = intensity_range(args.image, args.channel)
+            image_range = intensity_range(
+                args.image, args.channel, level=args.level
+            )
         return cellpose_fn(
             args.model,
             gpu=args.gpu,
@@ -275,7 +277,7 @@ def _cmd_segment(args: argparse.Namespace) -> int:
     if args.denoise:
         from .plugins.careamics import denoise_fn
 
-        fn = denoise_fn(fn, args.denoise)
+        fn = denoise_fn(fn, args.denoise, two_channel=False)
     tile_shape: Any = args.tile_shape
     if tile_shape not in (None, "auto"):
         tile_shape = _ints(tile_shape)
@@ -668,12 +670,22 @@ def _expect(text: str) -> tuple[str, str, tuple[int, int]]:
     """
     pair, sep, rng = text.partition("=")
     parent, child = _pair(pair)
-    try:
-        lo, _, hi = rng.partition("-")
-        bounds = (int(lo), int(hi or lo))
-    except ValueError:
-        bounds = None
-    if not sep or bounds is None:
+    bounds = None
+    if sep and rng:
+        lo_s, dash, hi_s = rng.partition("-")
+        try:
+            if dash:
+                if lo_s and hi_s:
+                    lo, hi = int(lo_s), int(hi_s)
+                    if 0 <= lo <= hi:
+                        bounds = (lo, hi)
+            else:
+                val = int(lo_s)
+                if val >= 0:
+                    bounds = (val, val)
+        except ValueError:
+            bounds = None
+    if bounds is None:
         raise argparse.ArgumentTypeError(
             f"expected PARENT:CHILD=N or PARENT:CHILD=MIN-MAX, got {text!r}"
         )

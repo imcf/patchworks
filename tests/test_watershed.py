@@ -141,3 +141,24 @@ def test_foreground_fills_a_cell_cut_by_the_tile_edge():
     assert mask[6:30, 21:].all()  # the cut cell's interior
     assert not mask[:5].any() and not mask[31:].any()  # outside it
     assert not mask[10, :20].any()
+
+
+def test_watershed_guards_empty_seeds_bool_foreground_nans_and_spatial_ndim():
+    """Empty seeds, boolean foreground, NaNs, and spatial_ndim=3 are handled cleanly."""
+    empty = ws.seeds_from_labels(np.empty((0, 0), dtype="int32"))
+    assert empty.shape == (0, 0) and empty.dtype == np.int32
+
+    for bad in (True, False):
+        with pytest.raises(ValueError, match="foreground"):
+            ws.watershed_fn(foreground=bad)
+
+    noisy = np.full((8, 16, 16), np.nan, dtype="float32")
+    noisy[2:6, 4:10, 4:10] = 50.0
+    seeds = ws.nuclei_seeds(noisy, min_size=1)
+    assert seeds.shape == noisy.shape
+    fg = ws.foreground_mask(noisy, seeds, sigma=0)
+    assert fg is not None and fg.dtype == bool
+
+    fn3d = ws.watershed_fn(spatial_ndim=3)
+    with pytest.raises(ValueError, match="nuclei_channel"):
+        fn3d(np.zeros((2, 16, 16), dtype="float32"))

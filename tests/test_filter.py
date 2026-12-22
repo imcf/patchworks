@@ -161,3 +161,54 @@ def test_cli_filter_by_volume_and_by_length(tmp_path, capsys):
     # The 3x3x3 cilia are 1.5 µm across; the one-voxel specks are not.
     assert "objects kept" in capsys.readouterr().out
     assert read_columns(f"{store}/labels/by_length")["label"].size < 32
+
+
+def test_size_report_empty_constant_uncalibrated_and_stale_filter(tmp_path):
+    """Empty/constant tables, voxel length units, and stale table detection behave cleanly."""
+    import pytest
+    import zarr
+
+    from patchworks._filter import format_size_report, two_humps
+    from patchworks._tables import StaleTableError
+
+    # 1. Empty label store (0 objects)
+    empty = to_ome_zarr(
+        np.zeros((4, 8, 8), "uint16"),
+        tmp_path / "empty.zarr",
+        axes="zyx",
+        n_levels=1,
+        progress=False,
+    )
+    write_labels(empty, np.zeros((4, 8, 8), "int32"), name="c", progress=False)
+    compute_table(empty, "c")
+    rep_empty = size_report(empty, "c")
+    assert rep_empty["n"] == 0 and rep_empty["quantiles"] == {}
+    assert "0 objects" in format_size_report("c", rep_empty)
+    assert not two_humps(np.empty(0), 1.0)
+
+    # 2. Constant-volume uncalibrated objects -> "voxels" unit, no ZeroDivision/flat-bin crash
+    uncal = to_ome_zarr(
+        np.zeros((4, 16, 16), "uint16"),
+        tmp_path / "uncal.zarr",
+        axes="zyx",
+        n_levels=1,
+        progress=False,
+    )
+    lab = np.zeros((4, 16, 16), "int32")
+    lab[1:3, 2:4, 2:6] = 1
+    lab[1:3, 8:10, 8:12] = 2
+    write_labels(uncal, lab, name="c", progress=False)
+    compute_table(uncal, "c")
+    rep_const = size_report(uncal, "c")
+    assert rep_const["unit"] == "voxels"
+    assert rep_const["length_unit"] == "voxels"
+    assert not rep_const["two_humps"]
+    txt = format_size_report("c", rep_const)
+    assert "main axis (voxels):" in txt and "min_length (voxels)" in txt
+
+    # 3. Modifying labels invalidates the table -> filter_labels refuses with StaleTableError
+    store, _ = _scene(tmp_path / "stale.zarr")
+    grp = zarr.open_group(f"{store}/labels/cilia_labels", mode="r+")
+    grp.attrs["n_objects"] = 999
+    with pytest.raises(StaleTableError, match="out of date"):
+        filter_labels(store, "cilia_labels", min_volume=0.5)

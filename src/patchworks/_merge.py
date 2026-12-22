@@ -682,15 +682,28 @@ def _scan_iou_pairs(
 
         hi = _load_halo(halo_dir, ia, f"{ax}+")  # A's view beyond pos
         lo = _load_halo(halo_dir, ib, f"{ax}-")  # B's view before pos
+        sb = slices[ib]
         windows = []
         if hi is not None:
-            region = list(sa)
-            region[ax] = slice(pos, pos + hi.shape[ax])
-            windows.append((glob(hi, oa), glob(arr[tuple(region)], ob)))
+            w = min(hi.shape[ax], sb[ax].stop - pos)
+            if w > 0:
+                hi_sl = [slice(None)] * hi.ndim
+                hi_sl[ax] = slice(0, w)
+                region = list(sa)
+                region[ax] = slice(pos, pos + w)
+                windows.append(
+                    (glob(hi[tuple(hi_sl)], oa), glob(arr[tuple(region)], ob))
+                )
         if lo is not None:
-            region = list(sa)
-            region[ax] = slice(pos - lo.shape[ax], pos)
-            windows.append((glob(arr[tuple(region)], oa), glob(lo, ob)))
+            w = min(lo.shape[ax], pos - sa[ax].start)
+            if w > 0:
+                lo_sl = [slice(None)] * lo.ndim
+                lo_sl[ax] = slice(lo.shape[ax] - w, lo.shape[ax])
+                region = list(sa)
+                region[ax] = slice(pos - w, pos)
+                windows.append(
+                    (glob(arr[tuple(region)], oa), glob(lo[tuple(lo_sl)], ob))
+                )
         if not windows:
             # No halo either side: IoU of the two boundary slices.
             region = list(sa)
@@ -1347,7 +1360,7 @@ def _rescue_small_pieces(weak, lut, objects, min_voxels) -> np.ndarray:
     np.ndarray
         `(N, 2)` int64 pairs to join as well.
     """
-    if not weak or min_voxels is None:
+    if not weak or min_voxels is None or len(objects["label"]) == 0:
         return np.empty((0, 2), dtype=np.int64)
     order = np.argsort(objects["label"])
     labels = objects["label"][order]
@@ -1686,10 +1699,11 @@ def zarr_native_merge(
 
     # Relabel in place when output is input: safe once the boundary scan
     # is done, and each worker owns whole chunks.
+    max_out = int(lut.max()) if lut.size else 0
     if in_place:
-        if _label_dtype(arr.dtype, max_label) != arr.dtype:
+        if _label_dtype(arr.dtype, max_out) != arr.dtype:
             raise OverflowError(
-                f"{max_label} labels do not fit {out_path}/{out_component}'s "
+                f"{max_out} labels do not fit {out_path}/{out_component}'s "
                 f"{arr.dtype}, and an in-place merge cannot widen it; stage "
                 "the labels as int32 (or wider)"
             )
@@ -1723,7 +1737,7 @@ def zarr_native_merge(
             out_component,
             shape,
             out_chunks,
-            dtype=_label_dtype(arr.dtype, max_label),
+            dtype=_label_dtype(arr.dtype, max_out),
             shards=tuple(chunk_shape) if shard_output else None,
         )
 

@@ -466,3 +466,79 @@ def test_the_whole_plane_is_in_view(tmp_path):
     state = neuroglancer_state(out, "http://localhost:1/t/image.zarr")
     # 1400 voxels of 0.2 um in 700 pixels, in voxels of 0.1 um
     assert state["crossSectionScale"] == pytest.approx(4.0)
+
+
+def test_head_properties_rechunked_symlink_and_float_contrast(tmp_path):
+    """HEAD answers without body on dynamic endpoints, traversal never caches, symlinks outside fail 404, and float [0,1] contrast preserves upper bound."""
+    import http.client
+    import os
+    from pathlib import Path
+
+    from patchworks._serve import _Properties, _Rechunked, _contrast
+
+    # Float [0, 1] range preserves hi < 1.0 instead of forcing lo + 1.
+    flt = to_ome_zarr(
+        np.linspace(0.1, 0.9, 4 * 16 * 16, dtype="float32").reshape(4, 16, 16),
+        tmp_path / "flt.zarr",
+        axes="zyx",
+        n_levels=1,
+        progress=False,
+    )
+    import zarr
+
+    coarse = zarr.open_group(str(flt), mode="r")["0"]
+    lo, hi = _contrast(coarse, "zyx", 0)
+    assert 0.0 < lo < hi <= 0.9
+
+    # Traversal / outside symlink tests & HEAD on _Rechunked and _Properties.
+    (tmp_path / "secret.txt").write_text("top-secret")
+    store_dir = Path(flt)
+    try:
+        os.symlink(tmp_path / "secret.txt", store_dir / "leak.txt")
+    except OSError:
+        pass
+
+    write_labels(
+        flt, np.ones((4, 16, 16), "int32"), name="cells", progress=False
+    )
+    from patchworks._tables import compute_table
+
+    compute_table(flt, "cells")
+
+    props = _Properties(store_dir)
+    rech = _Rechunked(store_dir)
+    attrs = {
+        "token": "tok",
+        "store_name": store_dir.name,
+        "properties": props,
+        "rechunked": rech,
+    }
+    handler = partial(type("H", (_Handler,), attrs), directory=str(tmp_path))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", httpd.server_address[1], timeout=3
+        )
+        for p in ("0/zarr.json", "0/c/0/0/0", ".properties/cells/info"):
+            conn.request("HEAD", f"/tok/{store_dir.name}/{p}")
+            resp = conn.getresponse()
+            body = resp.read()
+            assert resp.status == 200, p
+            assert int(resp.getheader("Content-Length") or 0) > 0
+            assert body == b""
+
+        # Symlink outside store must return 404.
+        if (store_dir / "leak.txt").is_symlink():
+            conn.request("GET", f"/tok/{store_dir.name}/leak.txt")
+            assert conn.getresponse().status == 404
+
+        # Invalid/unknown property names must 404 without populating _info.
+        for bad in ("nope", "../etc", "a/b"):
+            conn.request("GET", f"/tok/{store_dir.name}/.properties/{bad}/info")
+            assert conn.getresponse().status == 404
+        assert set(props._info) <= {"cells"}
+        conn.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

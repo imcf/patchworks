@@ -3393,3 +3393,50 @@ def test_halos_needed_only_when_the_merge_will_run():
     )
     assert not halos_needed({"stitch": "touch"}, False, {})
     assert not halos_needed({}, True, {})
+
+
+def test_order_relations_handles_multihop_chains_and_cycles():
+    """order_relations topologically orders chained dependencies and rejects cycles."""
+    import pytest
+    import run_multi
+
+    c, b, a, indep = {"name": "c"}, {"name": "b"}, {"name": "a"}, {"name": "i"}
+    # c (0) depends on b (1), b (1) depends on a (2), indep (3) has no deps.
+    ordered = run_multi.order_relations([c, b, a, indep], {0: 1, 1: 2})
+    assert [x["name"] for x in ordered] == ["a", "i", "b", "c"]
+
+    with pytest.raises(ValueError, match="cyclic"):
+        run_multi.order_relations([a, b], {0: 1, 1: 0})
+
+
+def test_claim_driver_release_checks_both_host_and_pid(tmp_path, monkeypatch):
+    """_release must not unlink another host's driver marker even if pid matches."""
+    import atexit
+    import json
+    import os
+    import socket
+
+    import run_multi
+
+    callbacks = []
+    monkeypatch.setattr(atexit, "register", callbacks.append)
+
+    marker = run_multi.claim_driver(tmp_path, tmp_path / "multi.yaml")
+    release = callbacks[-1]
+    assert marker.exists()
+
+    # Overwrite marker as claimed by another host sharing our same pid.
+    other = {"host": "other-node", "pid": os.getpid(), "config": "other.yaml"}
+    marker.write_text(json.dumps(other))
+    release()
+    assert marker.exists()
+
+    # Same host and pid removes the marker.
+    mine = {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "config": "mine.yaml",
+    }
+    marker.write_text(json.dumps(mine))
+    release()
+    assert not marker.exists()

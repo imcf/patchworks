@@ -114,3 +114,102 @@ def test_lut_scratch_dir_falls_back_beside_out_path_when_parent_is_read_only(
         assert os.path.dirname(path) == str(out.parent)
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def test_scan_iou_pairs_clamps_halo_to_neighbour_tile_width(tmp_path):
+    """A halo wider than the neighbour tile must never read a third tile's labels."""
+    import os
+
+    import zarr
+
+    from patchworks._merge import _scan_iou_pairs
+
+    stage_path = str(tmp_path / "stage.zarr")
+    root = zarr.open_group(stage_path, mode="w")
+    z = root.create_array("staged", shape=(4, 18), chunks=(4, 8), dtype="int32")
+    arr = np.zeros((4, 18), dtype="int32")
+    arr[:, 0:8] = 1  # tile 0
+    arr[:, 8:16] = 0  # tile 1: empty
+    arr[:, 16:18] = 1  # tile 2: beyond tile 1
+    z[:] = arr
+
+    halo_dir = str(tmp_path / "halos")
+    os.makedirs(halo_dir, exist_ok=True)
+    # Halo width 10 exceeds tile 1's width (8): clamping avoids reading tile 2.
+    np.savez(
+        os.path.join(halo_dir, "0.npz"),
+        **{"1+": np.ones((4, 10), dtype="int32")},
+    )
+
+    pairs = _scan_iou_pairs(
+        stage_path,
+        "staged",
+        (4, 8),
+        halo_dir,
+        np.array([0, 100, 200], dtype="int64"),
+        threshold=0.5,
+        n_workers=1,
+        progress=False,
+    )
+    assert pairs.size == 0
+
+
+def test_rescue_small_pieces_handles_empty_objects_table():
+    """An empty surviving objects table must not crash _rescue_small_pieces."""
+    from patchworks._merge import _rescue_small_pieces
+
+    lut = np.arange(5, dtype="int64")
+    empty_objects = {
+        "label": np.empty(0, dtype="int64"),
+        "count": np.empty(0, dtype="int64"),
+    }
+    res = _rescue_small_pieces(
+        [(1, 2, 0.25)], lut, empty_objects, min_voxels=10
+    )
+    assert res.shape == (0, 2)
+
+
+def test_zarr_native_merge_checks_post_merge_label_dtype(tmp_path):
+    """Merging >255 uint8 staged labels down to <=255 objects must keep uint8."""
+    import zarr
+
+    from patchworks._merge import zarr_native_merge
+
+    # 300 chunks of (1, 1), each with local label 1 touching along x (all 1 object).
+    stage = str(tmp_path / "stage_uint8.zarr")
+    root = zarr.open_group(stage, mode="w")
+    z = root.create_array(
+        "staged",
+        shape=(1, 300),
+        chunks=(1, 1),
+        dtype="uint8",
+    )
+    z[:] = np.ones((1, 300), dtype="uint8")
+
+    out_store = str(tmp_path / "out.zarr")
+    zarr_native_merge(
+        stage,
+        "staged",
+        out_store,
+        "labels",
+        n_workers=1,
+        label_counts=[1] * 300,
+        show_progress=False,
+        sequential=True,
+    )
+    out = zarr.open_array(out_store, path="labels", mode="r")
+    assert out.dtype == np.uint8
+    assert int(out[:].max()) == 1
+
+    # In-place must also succeed without false OverflowError when post-merge fits uint8.
+    zarr_native_merge(
+        stage,
+        "staged",
+        stage,
+        "staged",
+        n_workers=1,
+        label_counts=[1] * 300,
+        show_progress=False,
+        sequential=True,
+    )
+    assert int(z[:].max()) == 1

@@ -664,11 +664,13 @@ def test_in_place_merge_refuses_to_overflow(tmp_path):
     a = zarr.open_group(sp, mode="w").create_array(
         "staged", shape=(2, 16, 16), chunks=(1, 16, 16), dtype="uint8"
     )
-    tile = (np.arange(256).reshape(16, 16) % 200).astype("uint8")
-    a[:] = np.stack([tile, tile])
+    flat = np.zeros((2, 256), "uint8")
+    flat[0, 0::2] = np.arange(1, 129)
+    flat[1, 1::2] = np.arange(1, 129)
+    a[:] = flat.reshape(2, 16, 16)
     with pytest.raises(OverflowError):
         zarr_native_merge(
-            sp, "staged", sp, "staged", n_workers=1, label_counts=[199, 199]
+            sp, "staged", sp, "staged", n_workers=1, label_counts=[128, 128]
         )
 
 
@@ -1060,3 +1062,44 @@ def test_a_sliver_under_the_size_filter_rejoins_its_cell():
     # Nothing under the filter, or no filter: nothing joined
     assert not len(_rescue_small_pieces(weak, lut, objects, min_voxels=100))
     assert not len(_rescue_small_pieces(weak, lut, objects, None))
+
+
+def test_tile_process_accepts_per_axis_overlap_and_drops_singleton_z_halo(
+    tmp_path,
+):
+    """Per-axis overlap tuples must work and 1-plane tiles get no Z-halo."""
+    import dask.array as da
+
+    from patchworks import tile_process
+
+    arr = da.from_array(_make_image((4, 32, 32)), chunks=(1, 16, 16))
+    seen_shapes = []
+
+    def tracking_fn(tile):
+        seen_shapes.append(tile.shape)
+        return _label_fn(tile)
+
+    plan = tile_process(arr, _label_fn, overlap=(0, 4, 4), dry_run=True)
+    assert plan["overlap"] == [0, 4, 4]
+
+    plan_2d = tile_process(arr, _label_fn, overlap=4, dry_run=True)
+    assert plan_2d["overlap"] == [0, 4, 4]
+
+    out = tile_process(
+        arr,
+        tracking_fn,
+        overlap=[4, 4, 4],
+        write_to=tmp_path / "per_axis.zarr",
+        progress=False,
+    ).compute()
+    assert out.shape == (4, 32, 32)
+    assert all(s[0] == 1 for s in seen_shapes)
+
+    out_zero = tile_process(
+        arr,
+        _label_fn,
+        overlap=(0, 0, 0),
+        write_to=tmp_path / "zero.zarr",
+        progress=False,
+    ).compute()
+    assert out_zero.shape == (4, 32, 32)

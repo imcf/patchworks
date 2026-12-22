@@ -386,8 +386,11 @@ def finish_tile(
     n_labels = int(trimmed.max())
     dst = zarr.open_group(str(stage_path), mode="r+")[component]
     dst[sl] = trimmed.astype(dst.dtype)
-    if parts_dir is not None and n_labels:
-        _save_partial(trimmed, sl, parts_dir, index)
+    if parts_dir is not None:
+        if n_labels:
+            _save_partial(trimmed, sl, parts_dir, index)
+        else:
+            (Path(parts_dir) / f"{int(index)}.npz").unlink(missing_ok=True)
     return n_labels
 
 

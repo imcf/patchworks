@@ -276,3 +276,36 @@ def test_size_filter_records_its_result_and_a_rerun_writes_nothing(
     # Other bounds: the labels are consistent, so they are filtered again.
     assert filter_labels_by_size(path, "labels", min_voxels=3) == (0, 1)
     assert np.asarray(root["labels"]).tolist() == [[0, 0, 0, 0]]
+
+
+def test_size_filter_preserves_64bit_ids_and_rejects_negative_ids(
+    tmp_path, monkeypatch
+):
+    """Written blocks keep source z.dtype without uint16/uint32 narrowing, and negatives raise."""
+    import pytest
+
+    from patchworks import filter_labels_by_size
+
+    p_neg = str(tmp_path / "neg.zarr")
+    root_neg = zarr.open_group(p_neg, mode="w")
+    root_neg.create_array("labels", shape=(2, 2), chunks=(2, 2), dtype="int64")[
+        :
+    ] = [[0, -5], [1, 1]]
+    with pytest.raises(ValueError, match="negative label id"):
+        filter_labels_by_size(p_neg, "labels", min_voxels=1)
+
+    p64 = str(tmp_path / "l64.zarr")
+    root64 = zarr.open_group(p64, mode="w")
+    root64.create_array("labels", shape=(2, 2), chunks=(2, 2), dtype="int64")[
+        :
+    ] = [[1, 0], [2, 2]]
+    seen_dtypes = []
+    real_setitem = zarr.Array.__setitem__
+
+    def spy_setitem(self, key, val):
+        seen_dtypes.append(np.asarray(val).dtype)
+        return real_setitem(self, key, val)
+
+    monkeypatch.setattr(zarr.Array, "__setitem__", spy_setitem)
+    filter_labels_by_size(p64, "labels", min_voxels=2, relabel=False)
+    assert seen_dtypes == [np.dtype("int64")]

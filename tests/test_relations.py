@@ -199,3 +199,80 @@ def test_many_children_read_the_parent_once_and_skip_unwritten_chunks(
         assert out[name] == _relations.label_relations(
             paths[name], paths["cells"], a_component="", b_component=""
         )
+
+
+def test_chunk_pairs_handles_large_64bit_labels_without_overflow():
+    """Large uint64/int64 label ids must not overflow int64 pair encoding."""
+    from patchworks._relations import _chunk_pairs
+
+    big_a = np.full((2, 2), 10**12, dtype="int64")
+    big_b = np.full((2, 2), 10**12 + 3, dtype="int64")
+    pairs, sizes = _chunk_pairs(big_a, big_b)
+    assert pairs.tolist() == [[10**12, 10**12 + 3, 4]]
+    assert sizes.tolist() == [[10**12, 4]]
+
+
+def test_label_relations_sharded_vs_unsharded_reports_effective_grid(tmp_path):
+    """Sharded vs unsharded arrays with identical inner chunks must mismatch clearly."""
+    import zarr
+
+    a = zarr.create_array(
+        str(tmp_path / "a.zarr"),
+        shape=(4, 16, 16),
+        chunks=(4, 8, 8),
+        shards=(4, 16, 16),
+        dtype="int32",
+    )
+    a[:] = 1
+    b = zarr.create_array(
+        str(tmp_path / "b.zarr"),
+        shape=(4, 16, 16),
+        chunks=(4, 8, 8),
+        dtype="int32",
+    )
+    b[:] = 2
+    with pytest.raises(ValueError, match=r"\(4, 16, 16\).*\(4, 8, 8\)"):
+        label_relations(
+            str(tmp_path / "a.zarr"),
+            str(tmp_path / "b.zarr"),
+            a_component="",
+            b_component="",
+        )
+
+
+def test_relate_group_matches_handles_sharded_and_unsharded_labels(
+    tmp_path, monkeypatch
+):
+    """workflow/scripts/relate._group_matches must compare io_chunks (shards)."""
+    import pathlib
+    import sys
+
+    import zarr
+
+    sys.path.insert(
+        0, str(pathlib.Path(__file__).resolve().parents[1] / "workflow/scripts")
+    )
+    import relate
+
+    store = str(tmp_path / "image.zarr")
+    root = zarr.open_group(store, mode="w")
+    labels = root.require_group("labels")
+    a = labels.require_group("nuclei").create_array(
+        "0", shape=(4, 16, 16), chunks=(4, 8, 8), dtype="int32"
+    )
+    a[0:2, 0:8, 0:8] = 1
+    b = labels.require_group("cells").create_array(
+        "0",
+        shape=(4, 16, 16),
+        chunks=(4, 8, 8),
+        shards=(4, 16, 16),
+        dtype="int32",
+    )
+    b[:, :, :] = 10
+    for name in ("nuclei", "cells"):
+        labels[name].attrs["n_objects"] = 1
+
+    res = relate._group_matches(store, ["nuclei"], "cells")
+    assert res["nuclei"] == {
+        1: {"match": 10, "overlap_voxels": 128, "overlap_fraction": 1.0}
+    }

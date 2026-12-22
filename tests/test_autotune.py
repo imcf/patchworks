@@ -43,3 +43,15 @@ def test_suggest_overlap_finds_the_halo_objects_need():
     assert out["scores"][0] < 0.99
     assert out["overlap"] in (4, 8)
     assert max(out["scores"]) == out["overlap"]  # stopped at the first hit
+
+
+def test_object_f1_matches_one_to_one_when_iou_under_half():
+    """One object in a overlapping two in b must count as at most one match."""
+    a = np.zeros((1, 20), "int32")
+    b = np.zeros((1, 20), "int32")
+    a[0, 0:20] = 1
+    b[0, 0:9] = 10  # IoU 9/20 = 0.45
+    b[0, 11:20] = 20  # IoU 9/20 = 0.45
+    # 1 match out of (1 + 2) objects -> 2/3, never 4/3.
+    score = object_f1(a, b, iou=0.3)
+    assert score == 2 / 3 and score <= 1.0

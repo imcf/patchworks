@@ -1476,3 +1476,40 @@ def test_sharded_label_pyramid_is_streamed_shard_by_shard(tmp_path):
         assert arr.shards is not None
         want = _downsample(want, (1, 2, 2), "mode")
         np.testing.assert_array_equal(arr[:], want, err_msg=f"level {level}")
+
+
+def test_register_labels_respects_explicit_sequential_labels(tmp_path):
+    """register_labels honors sequential_labels=False even when n_objects is set."""
+    from patchworks.plugins.ome_zarr import register_labels
+
+    store = tmp_path / "img.zarr"
+    to_ome_zarr(np.zeros((2, 8, 8), "uint16"), store, axes="zyx", n_levels=1)
+    root = zarr.open_group(str(store), mode="a")
+    labels = root.require_group("labels")
+    for name in ("sparse", "default"):
+        arr = labels.require_group(name).create_array(
+            "0", shape=(2, 8, 8), dtype="int32"
+        )
+        arr[0, 0, 0] = 10
+
+    register_labels(
+        store,
+        "sparse",
+        axes="zyx",
+        n_levels=1,
+        n_objects=5,
+        sequential_labels=False,
+        progress=False,
+    )
+    assert labels["sparse"].attrs["n_objects"] == 5
+    assert labels["sparse"].attrs["sequential_labels"] is False
+
+    register_labels(
+        store,
+        "default",
+        axes="zyx",
+        n_levels=1,
+        n_objects=5,
+        progress=False,
+    )
+    assert labels["default"].attrs["sequential_labels"] is True

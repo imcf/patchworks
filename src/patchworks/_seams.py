@@ -42,13 +42,13 @@ def _orphans(a: np.ndarray, b: np.ndarray, min_voxels: int) -> tuple[int, int]:
     -------
     tuple of int
         `(labels, orphans)`: the labels counted on *a*, and how many of
-        them have no non-zero voxel of *b* over their footprint.
+        them have no voxel of the same label in *b* over their footprint.
     """
     ids, counts = np.unique(a[a > 0], return_counts=True)
     ids = ids[counts >= min_voxels]
     if ids.size == 0:
         return 0, 0
-    partnered = np.unique(a[(a > 0) & (b > 0)])
+    partnered = np.unique(a[(a > 0) & (a == b)])
     return int(ids.size), int(np.setdiff1d(ids, partnered).size)
 
 

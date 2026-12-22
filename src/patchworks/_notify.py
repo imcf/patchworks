@@ -258,6 +258,10 @@ def slurm_mail_extra(
     """
     if not email:
         return ""
+    if email.startswith("-") or re.search(
+        r"[\s\x00-\x1f;|&$`()<>'\"\\]", email
+    ):
+        raise ValueError(f"invalid notify_email: {email!r}")
     mapping = {"start": "BEGIN", "finish": "END", "error": "FAIL"}
     chosen = list(events) if events else ["finish", "error"]
     unknown = sorted(set(chosen) - set(mapping))

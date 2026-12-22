@@ -815,8 +815,10 @@ class Review:
         var_a = np.einsum("ij,ijk,ik->i", axis, pcov, axis)
         axial = along / np.sqrt(3 * np.clip(var_a, 1e-12, None))
         perp = rel - along[:, None] * axis
+        perp_factor = 3 if len(axes) == 2 else 2
         across = np.sqrt(
-            2 * np.clip(np.trace(pcov, axis1=1, axis2=2) - var_a, 1e-12, None)
+            perp_factor
+            * np.clip(np.trace(pcov, axis1=1, axis2=2) - var_a, 1e-12, None)
         )
         radial = np.linalg.norm(perp, axis=1) / across
         angle = np.degrees(

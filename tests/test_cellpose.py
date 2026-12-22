@@ -324,3 +324,13 @@ def test_fetch_weights_on_cellpose_40(monkeypatch):
     monkeypatch.setattr(cp, "_cellpose_models", fake)
     monkeypatch.setattr(cp, "_CELLPOSE_V4", True)
     assert cp.fetch_weights("cpsam") == "/m/cpsam"
+
+
+def test_parse_version_ignores_prerelease_suffix_digits():
+    """Suffix digits like '4.0rc1' must parse as (4, 0), never (4, 1)."""
+    from patchworks.plugins.cellpose import _parse_version
+
+    assert _parse_version("4.0rc1") == (4, 0)
+    assert _parse_version("4.0.1.dev0") == (4, 0)
+    assert _parse_version("3.1a2") == (3, 1)
+    assert _parse_version("bad") == (0,)

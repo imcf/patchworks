@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import logging
+import re
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable
@@ -49,10 +50,10 @@ def _parse_version(raw: str) -> tuple[int, ...]:
     """
     parts = []
     for segment in raw.split(".")[:2]:
-        digits = "".join(c for c in segment if c.isdigit())
-        if not digits:
+        match = re.match(r"\d+", segment)
+        if not match:
             break
-        parts.append(int(digits))
+        parts.append(int(match.group()))
     return tuple(parts) or (0,)
 
 
@@ -63,7 +64,7 @@ try:
         importlib.metadata.version("cellpose")
     )
     _CELLPOSE_V4 = _CELLPOSE_VERSION[0] >= 4
-except ImportError:
+except (ImportError, importlib.metadata.PackageNotFoundError):
     _cellpose_models = None
     _CELLPOSE_VERSION = (0, 0)
     _CELLPOSE_V4 = False

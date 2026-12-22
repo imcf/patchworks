@@ -76,9 +76,15 @@ def block_for_tile(
     >>> block_for_tile((8, 32, 32))
     (1, 8, 8)
     """
+    n = len(tile_shape)
+    cap_t = tuple(int(c) for c in cap)
+    if len(cap_t) >= n:
+        caps = cap_t[-n:]
+    else:
+        caps = (cap_t[0],) * (n - len(cap_t)) + cap_t
     return tuple(
-        max(1, min(int(c), int(t) // _BLOCKS_PER_TILE or 1))
-        for t, c in zip(tile_shape, cap)
+        max(1, min(c, int(t) // _BLOCKS_PER_TILE or 1))
+        for t, c in zip(tile_shape, caps)
     )
 
 
@@ -102,18 +108,97 @@ def _block_max(arr: np.ndarray, block: tuple[int, ...]) -> np.ndarray:
     np.ndarray
         Array of per-brick maxima, `ceil(arr.shape / block)` in shape.
     """
+    is_float = np.issubdtype(arr.dtype, np.floating)
+    has_nan = bool(is_float and np.isnan(arr).any())
     pad = [(0, (-s) % b) for s, b in zip(arr.shape, block)]
     if any(after for _, after in pad):
-        # Pad with the region's own minimum so the padding can never win a
-        # max() and invent signal at the image edge.
-        arr = np.pad(arr, pad, mode="constant", constant_values=arr.min())
+        # Pad with NaN when NaNs exist (reduced with nanmax), else the region's
+        # own minimum so the padding can never win a max() and invent signal.
+        fill = arr.dtype.type(np.nan) if has_nan else arr.min()
+        arr = np.pad(arr, pad, mode="constant", constant_values=fill)
     folded: list[int] = []
     for s, b in zip(arr.shape, block):
         folded.extend((s // b, b))
-    return arr.reshape(folded).max(axis=tuple(range(1, len(folded), 2)))
+    axes = tuple(range(1, len(folded), 2))
+    reshaped = arr.reshape(folded)
+    if has_nan:
+        with np.errstate(all="ignore"):
+            return np.nanmax(reshaped, axis=axes)
+    return reshaped.max(axis=axes)
 
 
-def _leading_index(ndim: int, n_spatial: int, channel: int) -> tuple[int, ...]:
+def _axes_layout(
+    root: zarr.Group, ndim: int, fallback_spatial: int
+) -> tuple[int, int | None]:
+    """Spatial axis count and channel axis index from NGFF metadata.
+
+    Parameters
+    ----------
+    root : zarr.Group
+        The OME-Zarr root group.
+    ndim : int
+        Array dimensionality at the target level.
+    fallback_spatial : int
+        Spatial axis count to use if metadata lists no axes.
+
+    Returns
+    -------
+    tuple of (int, int or None)
+        `(n_spatial, channel_axis)`: spatial axis count and zero-based
+        channel axis index (or `None` without a channel axis).
+    """
+    attrs = dict(root.attrs)
+    multiscales = attrs.get("multiscales") or attrs.get("ome", {}).get(
+        "multiscales"
+    )
+    axes = (
+        multiscales[0].get("axes")
+        if isinstance(multiscales, list) and multiscales
+        else None
+    )
+    if isinstance(axes, list) and len(axes) == ndim:
+        n_spatial = sum(
+            1
+            for a in axes
+            if isinstance(a, dict)
+            and (
+                a.get("type") == "space"
+                or (
+                    "type" not in a
+                    and str(a.get("name", "")).lower() in ("z", "y", "x")
+                )
+            )
+        )
+        c_axis = next(
+            (
+                i
+                for i, a in enumerate(axes)
+                if isinstance(a, dict)
+                and (
+                    a.get("type") == "channel"
+                    or (
+                        "type" not in a
+                        and str(a.get("name", "")).lower() == "c"
+                    )
+                )
+            ),
+            None,
+        )
+        if n_spatial > 0:
+            return n_spatial, c_axis
+    n_sp = min(fallback_spatial, ndim)
+    c_axis = ndim - 1 - n_sp if ndim > n_sp else None
+    return n_sp, c_axis
+
+
+def _leading_index(
+    ndim: int,
+    n_spatial: int,
+    channel: int,
+    c_axis: int | None = None,
+    *,
+    has_channel: bool = True,
+) -> tuple[int, ...]:
     """Index prefix selecting *channel* from the non-spatial leading axes.
 
     Parameters
@@ -123,8 +208,13 @@ def _leading_index(ndim: int, n_spatial: int, channel: int) -> tuple[int, ...]:
     n_spatial : int
         How many of them (the last ones) are spatial.
     channel : int
-        The channel to select on the last leading axis; any axes before it
-        (time) take index 0.
+        The channel to select on the channel axis; other leading axes (e.g.
+        time) take index 0.
+    c_axis : int or None, optional
+        Zero-based index of the channel axis; when omitted, assumes the last
+        leading axis when *has_channel* is True.
+    has_channel : bool, optional
+        Whether the array has a channel axis (default `True`).
 
     Returns
     -------
@@ -134,6 +224,10 @@ def _leading_index(ndim: int, n_spatial: int, channel: int) -> tuple[int, ...]:
     n_leading = ndim - n_spatial
     if n_leading <= 0:
         return ()
+    if not has_channel:
+        return (0,) * n_leading
+    if c_axis is not None:
+        return tuple(channel if ax == c_axis else 0 for ax in range(n_leading))
     return (0,) * (n_leading - 1) + (channel,)
 
 
@@ -243,13 +337,24 @@ def build_occupancy_map(
     """
     store = str(image_store)
     out_path = occupancy_path(store, level)
+    root = zarr.open_group(store, mode="r")
+    src = _level_array(root, level, store)
+    n_spatial, c_axis = _axes_layout(root, src.ndim, len(block))
+    block = tuple(int(b) for b in block)
+    if len(block) > n_spatial:
+        block = block[-n_spatial:]
+    elif len(block) < n_spatial:
+        raise ValueError(
+            f"block has {len(block)} axis entries, expected {n_spatial} spatial axes"
+        )
+
     if not overwrite and Path(out_path).exists():
         # Reuse only a map built at this block size.
         try:
             existing = tuple(zarr.open_array(out_path, mode="r").attrs["block"])
         except Exception:
             existing = None
-        if existing == tuple(block):
+        if existing == block:
             logger.info("occupancy map already present at %s", out_path)
             return out_path
         logger.info(
@@ -257,16 +362,12 @@ def build_occupancy_map(
             "this run needs %s",
             out_path,
             existing,
-            tuple(block),
+            block,
         )
         overwrite = True
 
-    root = zarr.open_group(store, mode="r")
-    src = _level_array(root, level, store)
-    n_spatial = len(block)
     sp_shape = tuple(src.shape[-n_spatial:])
-    n_leading = src.ndim - n_spatial
-    n_channels = src.shape[n_leading - 1] if n_leading > 0 else 1
+    n_channels = src.shape[c_axis] if c_axis is not None else 1
 
     grid = tuple(-(-s // b) for s, b in zip(sp_shape, block))
     itemsize = np.dtype(src.dtype).itemsize
@@ -318,7 +419,13 @@ def build_occupancy_map(
         # outside would traverse the whole image once per channel -- three
         # full reads for a three-channel stack, where one does.
         for channel in range(n_channels):
-            prefix = _leading_index(src.ndim, n_spatial, channel)
+            prefix = _leading_index(
+                src.ndim,
+                n_spatial,
+                channel,
+                c_axis=c_axis,
+                has_channel=c_axis is not None,
+            )
             region = np.asarray(src[prefix + src_sl])
             dst[(channel, *out_sl)] = _block_max(region, block)
 
@@ -444,11 +551,10 @@ def tile_occupancy(
             )
         )
         window = pooled[sl]
-        occupancy[idx] = bool(window.size) and bool(window.max() > threshold)
+        above = window > threshold
+        occupancy[idx] = bool(above.any())
         if window.size:
-            filled[idx] = (
-                float(np.count_nonzero(window > threshold)) / window.size
-            )
+            filled[idx] = float(np.count_nonzero(above)) / window.size
 
     n_tiles = int(occupancy.size)
     n_occ = int(np.count_nonzero(occupancy))

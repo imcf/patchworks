@@ -331,6 +331,10 @@ def filter_labels_by_size(
     else:
         all_ids = all_counts = np.empty(0, dtype=np.int64)
     ids, inverse = np.unique(all_ids, return_inverse=True)
+    if ids.size and ids[0] < 0:
+        raise ValueError(
+            f"label array contains negative label id {int(ids[0])}"
+        )
     totals = np.zeros(ids.size, dtype=np.int64)
     np.add.at(totals, inverse, all_counts)
 
@@ -355,9 +359,6 @@ def filter_labels_by_size(
     if n_kept:
         lut[kept] = np.arange(1, n_kept + 1) if relabel else kept
 
-    max_out = n_kept if relabel else max_label
-    out_dtype = np.uint16 if max_out < np.iinfo(np.uint16).max else np.uint32
-
     # Pass 2 only where pass 1 found labels: a background chunk maps to
     # itself. Each task writes its own chunk, so the threads never share one.
     def _apply(sl):
@@ -369,7 +370,7 @@ def filter_labels_by_size(
             The chunk, read and written in place.
         """
         block = np.asarray(z[sl])
-        z[sl] = lut[block].astype(out_dtype)
+        z[sl] = lut[block].astype(z.dtype)
 
     if n_removed or relabel:
         # From here the array is being overwritten: a crash must leave
