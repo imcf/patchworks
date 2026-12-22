@@ -933,7 +933,54 @@ def check_overlap(overlap, tile_shape) -> None:
             )
 
 
-def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
+def measured_fn(cfg, store: str, regions=None):
+    """The per-tile function with what `prepare` measures over the image.
+
+    Without the image-wide range and thresholds a try shows per-tile
+    contrast, or a DoG threshold in raw counts, and judges settings the run
+    would not use.
+
+    Parameters
+    ----------
+    cfg : dict
+        The segmentation's config, defaults applied.
+    store : str
+        The converted `image.zarr`.
+    regions : list of tuple of slice, optional
+        The tiles with signal, to measure in; None for the whole image.
+
+    Returns
+    -------
+    callable
+        `(ndarray) -> ndarray`, as :func:`build_fn`'s.
+    """
+    image_range = None
+    if uses_image_range(cfg):
+        from patchworks import intensity_range
+
+        chans = [cfg["channel"]]
+        if cfg.get("nuclei_channel") is not None:
+            chans.append(cfg["nuclei_channel"])
+        image_range = [
+            list(r)
+            for r in intensity_range(
+                store, chans, level=cfg["level"], regions=regions
+            )
+        ]
+    return build_fn(
+        cfg,
+        intensity_range=image_range,
+        kwargs_overrides=image_wide_kwargs(cfg, store, regions),
+    )
+
+
+def plan_run(
+    cfg,
+    sample: int = 0,
+    preview: str | None = None,
+    *,
+    remember: bool = True,
+) -> dict:
     """What a run will do, from its converted image, without running it.
 
     The tiles prepare would make (the same sizing), how many hold signal
@@ -951,6 +998,9 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
     preview : str, optional
         With *sample*, a PNG path: the last tile tried is drawn there, its
         middle plane and the objects found on it outlined.
+    remember : bool, optional
+        Keep the objects' sizes for the run's `overlap: "auto"` (default);
+        False when only trying other settings.
 
     Returns
     -------
@@ -1064,28 +1114,8 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
         f"trying {len(pick)} tile(s) of {list(tile_shape)} (+ overlap "
         f"{list(overlap)}) on {_device()}; the first also loads the model"
     )
-    # The same image-wide range and thresholds the run measures in prepare:
-    # without them the try shows per-tile contrast, or a DoG threshold in
-    # raw counts, and judges settings the run would not use.
     regions = None if occupied is None else [tiles[i] for i in occupied]
-    image_range = None
-    if uses_image_range(cfg):
-        from patchworks import intensity_range
-
-        chans = [cfg["channel"]]
-        if cfg.get("nuclei_channel") is not None:
-            chans.append(cfg["nuclei_channel"])
-        image_range = [
-            list(r)
-            for r in intensity_range(
-                store, chans, level=cfg["level"], regions=regions
-            )
-        ]
-    fn = build_fn(
-        cfg,
-        intensity_range=image_range,
-        kwargs_overrides=image_wide_kwargs(cfg, store, regions),
-    )
+    fn = measured_fn(cfg, store, regions)
     times = []
     labels = None
     extents = []
@@ -1144,14 +1174,15 @@ def plan_run(cfg, sample: int = 0, preview: str | None = None) -> dict:
             ]
             plan["suggested_overlap"] = overlap_from_extents(measured)
             # Kept for overlap "auto" in the run itself.
+            where = Path(work_dir) / cfg.get("label_name", "labels")
             try:
-                where = Path(work_dir) / cfg.get("label_name", "labels")
-                where.mkdir(parents=True, exist_ok=True)
-                (where / EXTENTS_FILE).write_text(
-                    json.dumps(
-                        {"tiles": len(pick), "extents": measured.tolist()}
+                if remember:
+                    where.mkdir(parents=True, exist_ok=True)
+                    (where / EXTENTS_FILE).write_text(
+                        json.dumps(
+                            {"tiles": len(pick), "extents": measured.tolist()}
+                        )
                     )
-                )
             except OSError:
                 pass
     steady = times[1:] if len(times) > 1 else times
