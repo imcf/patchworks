@@ -373,6 +373,8 @@ def build_config(v: dict[str, Any]) -> dict[str, Any]:
             "sigma_units": v.get("dog_sigma_units", "px"),
             "use_gpu": v.get("dog_use_gpu", False),
         }
+        if v.get("dog_low_threshold"):
+            kwargs["low_threshold"] = v["dog_low_threshold"]
         if v.get("dog_psf"):
             decon: dict[str, Any] = {"psf": v["dog_psf"]}
             for key in ("wavelength", "na", "nimm"):
@@ -3434,6 +3436,7 @@ ADVANCED_ONLY: dict[str, tuple[str, dict[str, Any]]] = {
         {"cpx": "", "norm": "image"},
     ),
     "seeded_more": ("foreground and more settings", {"fg": "otsu", "px": ""}),
+    "dog_low_threshold": ("low_threshold (dim ends)", {"dlt": 0.0}),
     "dog_gpu": ("DoG on the GPU", {"dg": False}),
     # The stitch field's key says whether the method fills space, which
     # decides its default (see `segmentation_form`).
@@ -3685,6 +3688,7 @@ def segmentation_state(cfg: dict[str, Any], k: str = "") -> dict[str, Any]:
         v["dl"] = float(kw.get("low_sigma", 1.0))
         v["dh"] = float(kw.get("high_sigma", 3.0))
         v["dt"] = float(kw.get("threshold", 0.05))
+        v["dlt"] = float(kw.get("low_threshold") or 0.0)
         v["du"] = kw.get("sigma_units", "px")
         v["dg"] = bool(kw.get("use_gpu", False))
         decon = kw.get("decon_kwargs") or {}

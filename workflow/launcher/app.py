@@ -965,6 +965,7 @@ SHORT_KEYS = {
     "dl": "dog_low_sigma",
     "dh": "dog_high_sigma",
     "dt": "dog_threshold",
+    "dlt": "dog_low_threshold",
     "du": "dog_sigma_units",
     "dg": "dog_use_gpu",
     "psf": "dog_psf",
@@ -1737,6 +1738,13 @@ def segmentation_form(
             ["px", "um"],
             **_init(f"{k}du"),
         )
+        with advanced_only("dog_low_threshold", k):
+            v["dog_low_threshold"] = st.number_input(
+                "low_threshold (0 = off)",
+                min_value=0.0,
+                format="%.4f",
+                **_init(f"{k}dlt", value=0.0),
+            )
         with advanced_only("dog_gpu", k):
             v["dog_use_gpu"] = st.checkbox(
                 "blur/label on GPU (cupy)", **_init(f"{k}dg", value=False)

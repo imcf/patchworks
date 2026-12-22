@@ -1308,6 +1308,7 @@ def _roundtrip_files(directory):
             "dog_low_sigma": 0.5,
             "dog_high_sigma": 2.0,
             "dog_threshold": 0.05,
+            "dog_low_threshold": 0.02,
             "dog_sigma_units": "um",
             "dog_use_gpu": True,
             "dog_psf": "/psf.tif",

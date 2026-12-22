@@ -162,6 +162,7 @@ def dog_label_fn(
     sigma_units: str = "px",
     connectivity: int = 1,
     intensity_range: "tuple[float, float] | None" = None,
+    low_threshold: "float | None" = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Return a ready-to-use DoG labeler for `tile_process`.
 
@@ -219,6 +220,13 @@ def dog_label_fn(
         every tile. Without it a threshold such as 0.02 is in raw counts,
         which on a 16-bit image keeps nearly every voxel brighter than its
         surroundings and joins them into a few huge objects.
+    low_threshold : float, optional
+        Hysteresis: an object is every connected voxel above
+        *low_threshold*, provided one of them is above *threshold*. A cilium
+        keeps its dim end without dim specks being kept too. Same units as
+        *threshold*, and not above it. `None` (default): *threshold* alone.
+        The part of an object reaching into a tile without its bright voxels
+        is dropped there, so `overlap` should cover the length of a dim end.
 
     Returns
     -------
@@ -228,6 +236,11 @@ def dog_label_fn(
     if connectivity not in (1, 2, 3):
         raise ValueError(
             f"connectivity must be 1, 2 or 3, got {connectivity!r}"
+        )
+    if low_threshold is not None and low_threshold > threshold:
+        raise ValueError(
+            f"low_threshold ({low_threshold:g}) must not be above threshold "
+            f"({threshold:g}): it extends what threshold finds"
         )
     if sigma_units not in ("px", "um"):
         raise ValueError(
@@ -264,6 +277,7 @@ def dog_label_fn(
         "low_sigma": low_sigma,
         "high_sigma": high_sigma,
         "threshold": threshold,
+        "low_threshold": low_threshold,
         "use_gpu": use_gpu,
         "decon_kwargs": decon_kwargs,
         "connectivity": connectivity,
@@ -730,7 +744,8 @@ def _segment_once(
     dog_dict : dict
         The settings :func:`dog_fn` built: `decon_kwargs` (None: no
         deconvolution), `low_sigma` and `high_sigma` in pixels,
-        `threshold` and its `scale`, and `connectivity`.
+        `threshold`, `low_threshold` (None: no hysteresis) and their
+        `scale`, and `connectivity`.
     use_gpu : bool
         Filter and label on the GPU with cupy.
 
@@ -774,16 +789,29 @@ def _segment_once(
         )
         dog_image = low_blur - high_blur
         low_blur = high_blur = None  # peak is here; drop what's already used
-        mask = dog_image > dog_dict["threshold"] * dog_dict.get("scale", 1.0)
-        dog_image = None
-        _warn_if_dense(mask)
+        scale = dog_dict.get("scale", 1.0)
+        high = dog_dict["threshold"] * scale
+        low = dog_dict.get("low_threshold")
+        mask = dog_image > (high if low is None else low * scale)
+        if low is None:
+            dog_image = None
+            _warn_if_dense(mask)
         # Up to the tile's own dimensions (a 2-D tile caps at 2).
         conn = min(int(dog_dict.get("connectivity", 1)), mask.ndim)
         structure = generate_binary_structure(mask.ndim, conn)
         if use_gpu:
             structure = cp.asarray(structure)
-        labels, _ = label(mask, structure=structure)
+        labels, n = label(mask, structure=structure)
         mask = None
+        if low is not None:
+            # Hysteresis: only the objects with a voxel above `threshold`,
+            # numbered 1..N again.
+            xp = cp if use_gpu else np
+            keep = xp.zeros(int(n) + 1, dtype="int32")
+            keep[labels[dog_image > high]] = 1
+            dog_image = None
+            labels = (xp.cumsum(keep) * keep)[labels]
+            _warn_if_dense(labels > 0)
         labels = labels.astype("int32")
         out = cp.asnumpy(labels) if use_gpu else labels
     finally:

@@ -213,6 +213,7 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
             use_gpu=args.gpu,
             voxel_size=voxel or None,
             sigma_units=args.sigma_units,
+            low_threshold=args.low_threshold,
         )
     # custom: "module:function"
     module, _, name = args.fn.partition(":")
@@ -978,6 +979,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="intensity (threshold) or DoG cutoff (dog); threshold "
         "defaults to Otsu over the whole image",
+    )
+    g.add_argument(
+        "--low-threshold",
+        type=float,
+        help="dog: also keep dimmer voxels, above this, that are connected "
+        "to one above --threshold",
     )
     g.add_argument("--low-sigma", type=_floats, default=(1.0,))
     g.add_argument("--high-sigma", type=_floats, default=(3.0,))

@@ -197,6 +197,11 @@ HELP = {
     "images. Too low: background texture joins into huge objects; too "
     "high: dim ones are lost. Check with *Try it on a GPU*.\n\n"
     "Example: 0.05",
+    "dog_low_threshold": "Keeps the dim end of a cilium without keeping dim "
+    "specks: an object is then every connected voxel above this value, "
+    "provided one is above *threshold*. 0: off. Needs an overlap that "
+    "covers the length of a dim end.\n\n"
+    "Example: 0.02 with a threshold of 0.05",
     "dog_sigma_units": "**px**: sigmas in pixels on every axis, so z (often "
     "a coarser step) is blurred further. **um**: in µm, the same physical "
     "blur along z as across, from the image's calibration.",

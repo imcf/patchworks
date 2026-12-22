@@ -385,3 +385,42 @@ def test_resolve_dup_rev_z_disables_auto_on_2d_tiles():
 
     out = _resolve_dup_rev_z({"dup_rev_z": "auto", "wavelength": 520}, (64, 64))
     assert out["dup_rev_z"] is False
+
+
+def test_low_threshold_keeps_dim_ends_not_specks():
+    """Hysteresis: the dim end of a bright rod is kept, a speck as dim as it
+    is not; with `threshold` alone it is one or the other."""
+    from patchworks.plugins.dog import dog_label_fn
+
+    img = np.zeros((9, 40, 80), dtype="float32")
+    img[4, 20, 10:30] = 100  # a cilium,
+    img[4, 20, 30:50] = 30  # its dim end,
+    img[4, 5, 60:70] = 30  # and a dim speck
+    img[4, 33, 10:20] = 100  # a second cilium
+    base = dict(low_sigma=0.5, high_sigma=3.0)
+
+    high = dog_label_fn(**base, threshold=30)(img)
+    assert high[4, 20, 20] and not high[4, 20, 45] and not high[4, 5, 65]
+    low = dog_label_fn(**base, threshold=8)(img)
+    assert low[4, 20, 45] and low[4, 5, 65]
+
+    both = dog_label_fn(**base, threshold=30, low_threshold=8)(img)
+    assert both[4, 20, 20] == both[4, 20, 45] != 0
+    assert not both[4, 5, 65]
+    assert both.dtype == np.int32 and set(np.unique(both)) == {0, 1, 2}
+    # Everything `threshold` finds is still there, and nothing is invented
+    assert (both[high > 0] > 0).all() and (low[both > 0] > 0).all()
+    # The same value twice is no hysteresis at all
+    same = dog_label_fn(**base, threshold=30, low_threshold=30)(img)
+    np.testing.assert_array_equal(same, high)
+    # Fractions of the intensity range, as `threshold`
+    scaled = dog_label_fn(
+        **base,
+        threshold=0.3,
+        low_threshold=0.08,
+        intensity_range=(0, 100),
+    )(img)
+    np.testing.assert_array_equal(scaled, both)
+    assert not dog_label_fn(**base, threshold=1e6, low_threshold=8)(img).any()
+    with pytest.raises(ValueError, match="must not be above"):
+        dog_label_fn(**base, threshold=8, low_threshold=30)
