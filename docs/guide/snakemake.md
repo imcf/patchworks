@@ -98,6 +98,11 @@ pixi run slurm --configfile $C   # on the cluster: submits and follows the jobs
 pixi run status $C               # how far it got (from another shell)
 ```
 
+To choose settings, `pixi run tune $C --set threshold=0.03,0.05` shows them
+[side by side on one tile](review.md#what-kind-of-mistakes-and-are-new-settings-better).
+For a folder of images, conditions or a time series, see
+[Many images](batch.md).
+
 The dry run checks the whole config first (unknown keys, wrong values,
 packages the environment lacks), so a mistake shows in seconds rather
 than after the conversion. Run `slurm` in `tmux` on the login node: it

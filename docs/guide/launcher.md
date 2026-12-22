@@ -97,10 +97,13 @@ while connected; **Disconnect** closes it.
    *Submit — controller on the login node*, there), so you can close the
    browser; *Change the controller job* sets its time, memory, partition,
    QOS and account. Launching the same settings again resumes.
+   *Many images*, under *what to run*, runs the settings on every image you
+   name and [compares them](batch.md).
 4. **3 · Jobs**: every launch, from any browser: its state, progress per
    segmentation, then the results (object counts, seam report, relation
    workbooks to download); **Stop**, **Unlock** after a killed run,
-   **Relaunch**, **Cancel jobs** for its SLURM jobs. **View in
+   **Relaunch**, **Cancel jobs** for its SLURM jobs. Many images show a
+   line each; pick one for its own progress and results. **View in
    Neuroglancer** serves the store from the cluster
    (a SLURM job of 6 h, 1 day or 1 week, its QOS picked to allow it; or
    the login node) and tunnels it to the computer the launcher runs on,
