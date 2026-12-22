@@ -67,6 +67,10 @@ add_pyramid("flat.zarr", base="0", n_levels=5)
 A store written by an older version, or edited by hand, can be checked and
 repaired with `patchworks fix-metadata scan.zarr`.
 
+OME-Zarr 0.4, 0.5 and 0.6 images are read, their voxel size converted from
+the unit their axes name. Images are written as 0.5 (or 0.4); label images
+take the version of the image they go into, 0.6 included.
+
 ## View in napari
 
 ```python

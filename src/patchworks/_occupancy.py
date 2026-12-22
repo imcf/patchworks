@@ -36,6 +36,7 @@ import numpy as np
 import zarr
 
 from ._chunks import cpu_allocation
+from ._io import stored_multiscales
 from ._progress import track
 
 logger = logging.getLogger(__name__)
@@ -147,10 +148,7 @@ def _axes_layout(
         `(n_spatial, channel_axis)`: spatial axis count and zero-based
         channel axis index (or `None` without a channel axis).
     """
-    attrs = dict(root.attrs)
-    multiscales = attrs.get("multiscales") or attrs.get("ome", {}).get(
-        "multiscales"
-    )
+    multiscales = stored_multiscales(root.attrs)
     axes = (
         multiscales[0].get("axes")
         if isinstance(multiscales, list) and multiscales
@@ -253,10 +251,7 @@ def _level_array(root: zarr.Group, level: int, store_path: str) -> Any:
     ValueError
         When the metadata has no such level.
     """
-    attrs = dict(root.attrs)
-    multiscales = attrs.get("multiscales") or attrs.get("ome", {}).get(
-        "multiscales"
-    )
+    multiscales = stored_multiscales(root.attrs)
     try:
         path = multiscales[0]["datasets"][level]["path"]
     except (KeyError, IndexError, TypeError) as exc:

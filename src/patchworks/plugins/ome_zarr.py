@@ -77,8 +77,11 @@ from .._io import compression as _compression
 from .._provenance import write_provenance
 from .._io import (
     is_remote,
+    level_calibration,
+    multiscales_06,
     load_ome_zarr,
     open_group_any,
+    plain_multiscales,
     zarr_compressor_kwargs,
 )
 
@@ -248,6 +251,41 @@ _NGFF_UNSUPPORTED = ("0.6",)
 _ngff_target: "contextvars.ContextVar[Union[str, None]]" = (
     contextvars.ContextVar("patchworks_ngff_target", default=None)
 )
+
+
+#: The version whose metadata label images take in an image that has it.
+#: Images themselves are not written so (:func:`_resolve_ngff_version`).
+_NGFF_06 = "0.6"
+
+# Set while label images are written into a 0.6 image.
+_labels_of_06: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "patchworks_labels_of_06", default=False
+)
+
+
+@contextmanager
+def _labels_version(image_store: Union[str, Path]):
+    """Write label metadata in the image's OME-Zarr version.
+
+    Parameters
+    ----------
+    image_store : str or Path
+        The image the labels belong to.
+
+    Yields
+    ------
+    None
+    """
+    try:
+        ome = dict(zarr.open_group(str(image_store), mode="r").attrs).get("ome")
+        version = str((ome or {}).get("version", ""))
+    except Exception:  # no such store yet: the caller reports it
+        version = ""
+    token = _labels_of_06.set(version.startswith("0.6"))
+    try:
+        yield
+    finally:
+        _labels_of_06.reset(token)
 
 
 def _resolve_ngff_version(requested: Union[str, None] = None) -> str:
@@ -454,6 +492,9 @@ def _writing_ngff(requested: Union[str, None]):
 def read_ngff_attr(attrs, key: str, default=None):
     """Read an NGFF key from either layout.
 
+    `multiscales` come as 0.5 writes them whatever their version
+    (:func:`~patchworks._io.plain_multiscales`).
+
     Accepts both the 0.4 top-level placement and the 0.5 `ome` nesting, so
     stores written by any patchworks version (or another tool) still load.
 
@@ -467,12 +508,14 @@ def read_ngff_attr(attrs, key: str, default=None):
         Returned when the key is absent from both layouts.
     """
     attrs = dict(attrs)
-    if key in attrs:
-        return attrs[key]
     nested = attrs.get("ome")
-    if isinstance(nested, dict) and key in nested:
-        return nested[key]
-    return default
+    if key in attrs:
+        found = attrs[key]
+    elif isinstance(nested, dict) and key in nested:
+        found = nested[key]
+    else:
+        return default
+    return plain_multiscales(found) if key == "multiscales" else found
 
 
 def write_ngff_attrs(group, **entries) -> None:
@@ -497,6 +540,18 @@ def write_ngff_attrs(group, **entries) -> None:
         return
     existing = dict(group.attrs).get("ome")
     merged = dict(existing) if isinstance(existing, dict) else {}
+    # A group that is 0.6 stays 0.6 (channel names on such an image), and so
+    # do the label images of a 0.6 image: a store is of one version.
+    if _labels_of_06.get() or str(merged.get("version", "")).startswith("0.6"):
+        version = _NGFF_06
+        if "multiscales" in entries:
+            entries["multiscales"] = multiscales_06(entries["multiscales"])
+        if isinstance(entries.get("image-label"), dict):
+            entries["image-label"] = {
+                k: v
+                for k, v in entries["image-label"].items()
+                if k != "version"
+            }
     merged["version"] = version
     merged.update(entries)
     group.attrs["ome"] = merged
@@ -527,6 +582,43 @@ def channel_names(store: Union[str, Path]) -> "list[str] | None":
         return None
     names = [str(c.get("label") or "") for c in omero.get("channels") or []]
     return names if names and all(names) else None
+
+
+def _display_windows(group, meta: dict, axes: str, n: int) -> list[dict]:
+    """The `window` of each channel, which the spec requires in `omero`.
+
+    Viewers open a channel at `start`-`end` (its 1st to 99.9th percentile
+    at the coarsest level, one small read) on a slider going from `min` to
+    `max` (the dtype's range).
+
+    Parameters
+    ----------
+    group : zarr.Group
+        The image.
+    meta : dict
+        Its `multiscales` entry.
+    axes : str
+        Its axes, one letter each.
+    n : int
+        How many channels it has.
+
+    Returns
+    -------
+    list of dict
+        `{"min", "max", "start", "end"}` per channel.
+    """
+    from .._serve import _contrast
+
+    coarse = group[meta["datasets"][-1]["path"]]
+    out = []
+    for i in range(n):
+        lo, hi = _contrast(coarse, axes, i)
+        low, high = lo, hi
+        if np.issubdtype(coarse.dtype, np.integer):
+            info = np.iinfo(coarse.dtype)
+            low, high = float(info.min), float(info.max)
+        out.append({"min": low, "max": high, "start": lo, "end": hi})
+    return out
 
 
 def write_channel_names(
@@ -570,8 +662,10 @@ def write_channel_names(
     colors = list(colors or [])
     omero = dict(read_ngff_attr(group.attrs, "omero") or {})
     old = list(omero.get("channels") or [])
+    windows = _display_windows(group, meta, axes, n)
     omero["channels"] = [
         {
+            "window": windows[i],
             **(old[i] if i < len(old) else {}),
             "label": str(name),
             "color": (
@@ -2915,18 +3009,10 @@ def read_translation(store: Union[str, Path], level: int = 0) -> PixelSize:
     if ms is None:
         return {}
     try:
-        ax = [a["name"] for a in ms["axes"]]
-        transforms = ms["datasets"][level]["coordinateTransformations"]
+        offset = level_calibration(ms, level)[1]
     except (KeyError, IndexError, TypeError):
         return {}
-    for t in transforms:
-        if t.get("type") == "translation":
-            return {
-                a: float(v)
-                for a, v in zip(ax, t["translation"])
-                if a in _SPATIAL_AXES and float(v) != 0.0
-            }
-    return {}
+    return {a: v for a, v in offset.items() if a in _SPATIAL_AXES and v != 0.0}
 
 
 def _multiscale_meta(store: Union[str, Path]) -> "dict | None":
@@ -2974,15 +3060,10 @@ def _read_zarr_calibration(
     if ms is None:
         return {}
     try:
-        ax = [a["name"] for a in ms["axes"]]
-        scale = ms["datasets"][level]["coordinateTransformations"][0]["scale"]
+        size = level_calibration(ms, level)[0]
     except (KeyError, IndexError, TypeError):
         return {}
-    return {
-        a: float(s)
-        for a, s in zip(ax, scale)
-        if a in _SPATIAL_AXES and float(s) != 1.0
-    }
+    return {a: s for a, s in size.items() if a in _SPATIAL_AXES and s != 1.0}
 
 
 def _open_bioio(path: str, scene: int) -> tuple[da.Array, str, PixelSize]:
@@ -3942,6 +4023,8 @@ def fix_ngff_metadata(store: Union[str, Path]) -> list[str]:
       none before).
     - The `labels` list: entries without a label image (one deleted by
       hand) removed, label images missing from it added.
+    - Named channels without a display `window`, which the spec requires:
+      added, from the coarsest level.
     - A label image's `image-label` without a `source`: the link back to
       the image (`"../../"`) added. Nothing else of it, nor patchworks'
       own record of how the labels were made, is touched.
@@ -3999,6 +4082,13 @@ def fix_ngff_metadata(store: Union[str, Path]) -> list[str]:
         return len(paths)
 
     n_image = fix(root, "image")
+    channels = (read_ngff_attr(root.attrs, "omero") or {}).get("channels") or []
+    if channels and any("window" not in c for c in channels):
+        write_channel_names(store, [str(c.get("label", "")) for c in channels])
+        done.append(
+            f"image: display range set on {len(channels)} channel(s) "
+            "(the spec requires it beside their names)"
+        )
     try:
         labels_grp = root["labels"]
     except KeyError:
@@ -4171,7 +4261,11 @@ def register_labels(
     >>> register_labels("scan.zarr", "cells")  # doctest: +SKIP
     'scan.zarr/labels/cells'
     """
-    with _writing_ngff(ngff_version), _compression_scope(compression):
+    with (
+        _writing_ngff(ngff_version),
+        _compression_scope(compression),
+        _labels_version(image_store),
+    ):
         store = str(image_store)
         group = f"{store}/labels/{name}"
         n_levels = _label_level_count(store, name, n_levels)

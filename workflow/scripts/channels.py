@@ -51,13 +51,11 @@ def channel_pictures(store: str, out: Path, region=None) -> dict:
     import numpy as np
     import zarr
     from patchworks import load_ome_zarr
+    from patchworks._io import stored_multiscales
     from patchworks.plugins.ome_zarr import read_pixel_size
     from PIL import Image
 
-    attrs = dict(zarr.open_group(store, mode="r").attrs)
-    ms = (attrs.get("multiscales") or attrs.get("ome", {}).get("multiscales"))[
-        0
-    ]
+    ms = stored_multiscales(zarr.open_group(store, mode="r").attrs)[0]
     axes = [a["name"] if isinstance(a, dict) else a for a in ms["axes"]]
     n_levels = len(ms["datasets"])
     full = load_ome_zarr(store, channel=None, level=0)

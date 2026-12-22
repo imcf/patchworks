@@ -239,3 +239,36 @@ def test_register_labels_heals_a_lost_update_of_the_labels_list(tmp_path):
     )
     assert names == ["cells", "coarse", "nuclei"]
     assert rebuild_labels_list(path) == names
+
+
+@pytest.mark.parametrize("version", ["0.4", "0.5"])
+def test_named_channels_are_valid(tmp_path, version):
+    """The spec requires a display window on every named channel: without
+    one, each store with channel names was refused by the validator."""
+    pytest.importorskip("yaozarrs")
+    from patchworks._validate import spec_findings
+    from patchworks.plugins.ome_zarr import (
+        write_channel_names,
+        write_ngff_attrs,
+    )
+
+    path = _store(tmp_path, version)
+    write_channel_names(path, ["DAPI", "Actin"])
+    assert spec_findings(path) == []
+    root = zarr.open_group(path, mode="r+")
+    omero = read_ngff_attr(root.attrs, "omero")
+    window = omero["channels"][0]["window"]
+    assert window["min"] == 0 and window["max"] == 65535
+    assert 0 < window["start"] < window["end"] < 999
+
+    # As older versions wrote it: repaired, names and colours kept
+    before = [(c["label"], c["color"]) for c in omero["channels"]]
+    for channel in omero["channels"]:
+        del channel["window"]
+    write_ngff_attrs(root, omero=omero)
+    assert spec_findings(path) != []
+    assert any("display range set on 2" in c for c in fix_ngff_metadata(path))
+    root = zarr.open_group(path, mode="r")
+    channels = read_ngff_attr(root.attrs, "omero")["channels"]
+    assert [(c["label"], c["color"]) for c in channels] == before
+    assert spec_findings(path) == [] and fix_ngff_metadata(path) == []
