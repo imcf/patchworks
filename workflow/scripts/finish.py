@@ -9,14 +9,14 @@ what is written here:
 2. the store checked against the OME-Zarr spec (`patchworks validate`);
 3. the results on one page, `<work_dir>/report.html`.
 
+A single run does it too, as its last rule (rules/report.smk).
+
 Usage (called by run_multi.py, as its own job under --profile):
     python scripts/finish.py --work-dir /path --image-store /path/image.zarr
 
 Nothing here can undo the run: a step that fails is reported and the others
 go on, and the exit status is 1 only then.
 """
-
-from __future__ import annotations
 
 import argparse
 from pathlib import Path
@@ -98,5 +98,13 @@ def main() -> int:
     return 0 if finish(args.work_dir, args.image_store) else 1
 
 
-if __name__ == "__main__":
+if "snakemake" in globals():  # the `report` rule
+    from _pw import start_log
+
+    start_log(snakemake.log[0])  # noqa: F821  # ty: ignore[unresolved-reference]
+    finish(
+        snakemake.params.work_dir,  # noqa: F821  # ty: ignore[unresolved-reference]
+        snakemake.params.image,  # noqa: F821  # ty: ignore[unresolved-reference]
+    )
+elif __name__ == "__main__":
     raise SystemExit(main())
