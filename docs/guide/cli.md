@@ -36,6 +36,10 @@ patchworks serve scan.zarr
 # Look at the likely mistakes one by one and fix them (napari)
 patchworks review scan.zarr --expect cells:nuclei=1
 
+# The results on one page (report.html beside the store, or --out FILE):
+# counts, sizes, seams, what sits in what, the review, pictures
+patchworks report scan.zarr
+
 # Is it valid OME-Zarr, and what should be repaired? (exit status 1 on errors;
 # the spec check needs pip install "patchworks[validate]")
 patchworks validate scan.zarr

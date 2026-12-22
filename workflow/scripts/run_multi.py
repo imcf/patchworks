@@ -454,6 +454,87 @@ def _bundle_cmd(
     return cmd + inner
 
 
+def _finish_cmd(
+    work_dir: str, image_store: str, workflow_dir: Path, relate: dict | None
+) -> list[str]:
+    """The command running `finish.py` on the finished store.
+
+    Parameters
+    ----------
+    work_dir : str
+        The run's work_dir.
+    image_store : str
+        Its `image.zarr`.
+    workflow_dir : Path
+        The workflow folder.
+    relate : dict or None
+        The relate jobs' settings, for the partition, QOS and memory of a job
+        of its own; None to run it here.
+
+    Returns
+    -------
+    list of str
+    """
+    inner = [
+        sys.executable,
+        str(workflow_dir / "scripts" / "finish.py"),
+        "--work-dir",
+        str(Path(work_dir).resolve()),
+        "--image-store",
+        str(Path(image_store).resolve()),
+    ]
+    if relate is None:
+        return inner
+    cmd = ["srun", "--partition", relate["partition"]]
+    if relate["qos"]:
+        cmd += ["--qos", relate["qos"]]
+    return [
+        *cmd,
+        "--mem",
+        relate["mem"],
+        "--cpus-per-task",
+        "2",
+        "--time",
+        str(min(60, int(relate["time"]))),
+        "--job-name",
+        slurm_jobname_prefix("report"),
+        *inner,
+    ]
+
+
+def _run_finish(
+    work_dir: str, image_store: str, workflow_dir: Path, relate: dict | None
+) -> None:
+    """Write the objects' values, check the store and write the report.
+
+    Never fails the run: its results are all on disk by then.
+
+    Parameters
+    ----------
+    work_dir : str
+        The run's work_dir.
+    image_store : str
+        Its `image.zarr`.
+    workflow_dir : Path
+        The workflow folder.
+    relate : dict or None
+        As :func:`_finish_cmd`'s.
+    """
+    cmd = _finish_cmd(work_dir, image_store, workflow_dir, relate)
+    print(f"[run_multi] $ {' '.join(cmd)}", flush=True)
+    code = subprocess.run(cmd, cwd=workflow_dir).returncode
+    print(
+        "[run_multi] report: "
+        + (
+            f"ok, {Path(work_dir) / 'report.html'}"
+            if not code
+            else f"see {Path(work_dir) / 'logs' / 'finish.log'} (exit {code}); "
+            "the results themselves are complete"
+        ),
+        flush=True,
+    )
+
+
 def _run_bundle(
     image_store: str, workflow_dir: Path, bundle: dict, profile: bool
 ) -> int:
@@ -2423,6 +2504,12 @@ def main() -> None:
         # Not bundled with relations missing: it would look complete.
         if skipped:
             sys.exit(1)
+        _run_finish(
+            work_dir,
+            image_store,
+            workflow_dir,
+            relate if args.profile else None,
+        )
         sys.exit(_run_bundle(image_store, workflow_dir, bundle, args.profile))
 
     if not relations:

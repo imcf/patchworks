@@ -478,6 +478,25 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    """Run `patchworks report`: a store's results on one HTML page.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: store, out, no_pictures.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._report import run_report
+
+    print(run_report(args.store, args.out, pictures=not args.no_pictures))
+    return 0
+
+
 def _cmd_fix_metadata(args: argparse.Namespace) -> int:
     """Run `patchworks fix-metadata`: repair NGFF metadata, name channels.
 
@@ -1037,6 +1056,20 @@ def build_parser() -> argparse.ArgumentParser:
         "-q", "--quiet", action="store_true", help="only what is wrong"
     )
     p.set_defaults(func=_cmd_validate)
+
+    p = sub.add_parser(
+        "report",
+        help="the results on one HTML page: counts, sizes, seams, what sits "
+        "in what, a picture of each label image",
+    )
+    p.add_argument("store")
+    p.add_argument(
+        "--out", metavar="FILE", help="default: report.html beside the store"
+    )
+    p.add_argument(
+        "--no-pictures", action="store_true", help="numbers and charts only"
+    )
+    p.set_defaults(func=_cmd_report)
 
     p = sub.add_parser(
         "fix-metadata",

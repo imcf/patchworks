@@ -83,9 +83,10 @@ view_in_napari("scan.zarr", channel=0)   # one channel
 Only what is on screen is read, so it opens at once even for terabytes.
 Each label image's metadata names its image (`source`), and can hold each
 object's values (volume, length, parent, position...), shown when hovering
-over it: the workflow writes them after the merge, `patchworks tables` after
-measuring, and `patchworks fix-metadata scan.zarr --properties` after the
-relations or a review. Only for label images of up to 50,000 objects: the
+over it: the workflow writes them (a multi run with the parents and
+positions, at its end), and so does `patchworks tables` after measuring;
+`patchworks fix-metadata scan.zarr --properties` writes them again after a
+review. Only for label images of up to 50,000 objects: the
 values are one list in the metadata, read whenever the label image is
 opened. Neuroglancer shows them for any number (below).
 Each channel is a layer of its own, so several can be shown together; only

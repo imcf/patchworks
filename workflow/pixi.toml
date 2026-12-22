@@ -105,6 +105,7 @@ channels = "python scripts/channels.py" # <config>: a picture per channel, once 
 status = "python scripts/status.py" # <config or multi config>: how far it got
 zip = "python scripts/export_iso.py --format zip" # --store image.zarr
 serve = "patchworks serve" # <work_dir>/image.zarr: for Neuroglancer, through an SSH tunnel
+report = "patchworks report" # <work_dir>/image.zarr: the results on one page
 validate = "patchworks validate" # <work_dir>/image.zarr: against the OME-Zarr spec
 iso = "python scripts/export_iso.py" # needs xorriso, genisoimage or mkisofs
 reshard = "python scripts/reshard_store.py" # --store image.zarr: repack with shards

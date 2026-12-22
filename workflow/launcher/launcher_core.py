@@ -2510,7 +2510,7 @@ STEPS_FILTER = (
     r"has been submitted|"
     r"^Error in rule|Finished job|"
     # The steps run_multi starts itself: relations, then the bundle.
-    r"^\[run_multi\] (\$ |relate .*: |bundle: ok|ERROR: bundling failed)"
+    r"^\[run_multi\] (\$ |relate .*: |report: |bundle: ok|ERROR: bundling failed)"
 )
 
 
@@ -2810,6 +2810,10 @@ def _run_multi_step(steps: dict, line: str) -> bool:
             log = log.group(1) if log else None
         elif "export_iso.py" in cmd:
             rule, what, log = "bundle", "", None
+        elif "finish.py" in cmd:
+            work = re.search(r"--work-dir (\S+)", cmd)
+            rule, what = "report", ""
+            log = f"{work.group(1)}/logs/finish.log" if work else None
         else:
             return False
         key = ("run_multi", rule, what)
@@ -2842,6 +2846,12 @@ def _run_multi_step(steps: dict, line: str) -> bool:
         )
         if step:
             step["state"] = "done" if outcome == "ok" else "failed"
+        return True
+    if line.startswith("[run_multi] report: "):
+        step = steps.get(("run_multi", "report", ""))
+        if step:
+            ok = line.startswith("[run_multi] report: ok")
+            step["state"] = "done" if ok else "failed"
         return True
     if line.startswith(("[run_multi] bundle: ok", "[run_multi] ERROR: bundl")):
         step = steps.get(("run_multi", "bundle", ""))

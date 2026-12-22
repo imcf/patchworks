@@ -3025,3 +3025,21 @@ def test_stop_neuroglancer_kills_process_group_and_clears_state():
     assert closed == ["l"]
     assert cmds == ["kill -- -'123 456'"]
     assert "neuroglancer" not in fake_st.session_state
+
+
+def test_the_report_step_is_shown():
+    """run_multi's report step beside its relations and bundle, with its log;
+    one that failed is red, though the run is not."""
+    line = (
+        "[run_multi] $ srun --partition p --job-name pw-report python "
+        "/wf/scripts/finish.py --work-dir /w --image-store /w/image.zarr"
+    )
+    for outcome, state in (("ok, /w/report.html", "done"), ("see x", "failed")):
+        steps = {}
+        assert core._run_multi_step(steps, line)
+        step = steps[("run_multi", "report", "")]
+        assert step["log"] == "/w/logs/finish.log"
+        assert step["state"] == "running"
+        assert core._run_multi_step(steps, f"[run_multi] report: {outcome}")
+        assert step["state"] == state
+    assert re.search(core.STEPS_FILTER.replace("\\s", " "), line)

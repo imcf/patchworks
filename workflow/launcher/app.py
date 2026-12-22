@@ -4294,6 +4294,8 @@ def job_results(status: dict) -> None:
                 st.caption(f"{name}: not yet")
             for path in rel["files"]:
                 download_button(path, f"{name}: {path.rsplit('/', 1)[-1]}")
+        if status.get("report"):
+            download_button(status["report"], "the report: report.html")
         store = f"{status['work_dir'].rstrip('/')}/image.zarr"
         bundle = status.get("bundle")
         st.markdown("**Look at it**")
