@@ -55,8 +55,13 @@ def _chunk_pairs(
     # rows (axis=0) is a lexsort of structured rows, ~20x slower on a full
     # chunk, and it was the bulk of a relation's hours.
     base = int(b_vals.max()) + 1
-    keys, counts = np.unique(a_vals * base + b_vals, return_counts=True)
-    return np.stack([keys // base, keys % base, counts], axis=1), sizes
+    if int(a_vals.max()) < np.iinfo(np.int64).max // base:
+        keys, counts = np.unique(a_vals * base + b_vals, return_counts=True)
+        return np.stack([keys // base, keys % base, counts], axis=1), sizes
+    pairs, counts = np.unique(
+        np.stack([a_vals, b_vals], axis=1), axis=0, return_counts=True
+    )
+    return np.column_stack([pairs, counts]), sizes
 
 
 def _stored_chunks(arr) -> "set[tuple[int, ...]] | None":
@@ -240,10 +245,11 @@ def label_relations_many(
     for name, a in kids.items():
         if a.shape != b.shape:
             raise ValueError(f"shape mismatch: {name}={a.shape} b={b.shape}")
-        if _chunk_grid(a) != grid:
+        a_grid = _chunk_grid(a)
+        if a_grid != grid:
             raise ValueError(
                 f"{name} and the parent must share the same chunk layout "
-                f"({name}={a.chunks} b={b.chunks}); rechunk one to match the "
+                f"({name}={a_grid} b={grid}); rechunk one to match the "
                 "other, e.g. b = b.rechunk(a.chunks)"
             )
     if isinstance(b, zarr.Array):
@@ -449,10 +455,11 @@ def label_relations(
     b = _as_source(b, b_component)
     if a.shape != b.shape:
         raise ValueError(f"shape mismatch: a={a.shape} b={b.shape}")
-    if _chunk_grid(a) != _chunk_grid(b):
+    a_grid, b_grid = _chunk_grid(a), _chunk_grid(b)
+    if a_grid != b_grid:
         raise ValueError(
             "a and b must share the same chunk layout "
-            f"(a={a.chunks} b={b.chunks}); rechunk one to match the other, "
+            f"(a={a_grid} b={b_grid}); rechunk one to match the other, "
             "e.g. b = b.rechunk(a.chunks)"
         )
     return label_relations_many({"a": a}, b, n_workers=n_workers)["a"]

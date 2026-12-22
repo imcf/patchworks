@@ -526,6 +526,7 @@ group = register_labels(
     downscale=int(cfg.get("pyramid_downscale", 2)),
     progress=True,
     n_objects=n_objects,
+    sequential_labels=bool(cfg.get("sequential_labels", True)),
     chunks=viewer_chunks,
     shard=viewer_shards if viewer else cfg.get("shard", False),
     ngff_version=cfg.get("ngff_version", "auto"),

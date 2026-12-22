@@ -320,10 +320,13 @@ def clear_preparation(cfg: dict) -> None:
     """
     import shutil
 
-    run = Path(cfg["work_dir"]) / cfg.get("label_name", "labels")
+    label_name = cfg.get("label_name", "labels")
+    run = Path(cfg["work_dir"]) / label_name
     (run / "tiles.json").unlink(missing_ok=True)
     (run / "stage.zarr.done").unlink(missing_ok=True)
     shutil.rmtree(run / "seg", ignore_errors=True)
+    shutil.rmtree(parts_path(cfg["work_dir"], label_name), ignore_errors=True)
+    shutil.rmtree(halo_path(cfg["work_dir"], label_name), ignore_errors=True)
 
 
 def with_defaults(cfg: dict) -> dict:
@@ -2464,6 +2467,12 @@ def build_fn(cfg, intensity_range=None, kwargs_overrides=None):
         from patchworks.plugins.careamics import denoise_fn
 
         spec = dict(cfg["denoise"])
+        spec.setdefault(
+            "two_channel",
+            bool(
+                cfg.get("nuclei_channel") is not None or cfg.get("seed_labels")
+            ),
+        )
         fn = denoise_fn(fn, spec.pop("model"), **spec)
 
     # Post-processing, in order: fill holes, cut spurs, then grow.
@@ -2551,7 +2560,11 @@ def _build_method_fn(cfg, intensity_range=None):
             from scipy.ndimage import generate_binary_structure, label
             from skimage.filters import threshold_otsu
 
-            thr = threshold_otsu(tile) if tile.max() > tile.min() else 0
+            thr = (
+                threshold_otsu(tile)
+                if tile.max() > tile.min()
+                else float("inf")
+            )
             # The same neighbourhood the merge joins tiles by: skimage's
             # default (corners) against the merge's faces split objects
             # crossing a tile boundary diagonally.

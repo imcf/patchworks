@@ -115,6 +115,7 @@ def test_neuroglancer_reads_them_through_serve(store):
     assert cilia["source"] == [
         "zarr3://http://localhost:1/tok/p.zarr/labels/cilia_labels",
         "precomputed://http://localhost:1/tok/p.zarr/.properties/cilia_labels",
+        "precomputed://http://localhost:1/tok/p.zarr/.meshes/cilia_labels",
     ]
 
     base = _serving(store)
@@ -159,3 +160,23 @@ def test_review_decisions_show(store):
     review.decide("cilia_labels", 2, "wrong")
     df = object_properties(store, "cilia_labels", review)
     assert 2 not in df.index
+
+
+def test_neuroglancer_properties_handles_nans_in_ids_and_tags():
+    """Missing values in float parent id, position, and qc columns must not fail or emit 'nan'."""
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame(
+        {
+            "area_um3": [1.5, 2.5],
+            "cells_id": [np.nan, 7.0],
+            "position": [np.nan, "apical"],
+            "qc": [None, "fixed"],
+        },
+        index=[1, 2],
+    )
+    info = neuroglancer_properties(df)
+    summaries = info["inline"]["properties"][0]["values"]
+    assert summaries == ["1.5 µm³", "2.5 µm³, in cells 7, apical, fixed"]
+    tags = next(p for p in info["inline"]["properties"] if p["id"] == "tags")
+    assert tags["tags"] == ["apical", "fixed"]
+    assert tags["values"][0] == []

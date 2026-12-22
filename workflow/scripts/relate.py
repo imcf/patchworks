@@ -325,9 +325,9 @@ def _group_matches(
     dict
         `{child: matches}`, as :func:`patchworks.label_relations` gives.
     """
-    import dask.array as da
     import zarr
 
+    from patchworks._chunks import dask_from_zarr, io_chunks
     from patchworks._relations import label_relations_many
 
     def array(name):
@@ -345,28 +345,30 @@ def _group_matches(
         return zarr.open_array(image_store, path=f"labels/{name}/0", mode="r")
 
     b = array(b_name)
+    b_grid = io_chunks(b)
     print(
-        f"[relate]   {b_name}: shape={b.shape} chunks={b.chunks} "
+        f"[relate]   {b_name}: shape={b.shape} chunks={b_grid} "
         f"({_n_objects(image_store, b_name)})",
         flush=True,
     )
     same, other = [], []
     for name in children:
         a = array(name)
+        a_grid = io_chunks(a)
         print(
-            f"[relate]   {name}: chunks={a.chunks} "
+            f"[relate]   {name}: chunks={a_grid} "
             f"({_n_objects(image_store, name)})",
             flush=True,
         )
-        (same if a.chunks == b.chunks else other).append(name)
+        (same if a_grid == b_grid else other).append(name)
     out = (
         label_relations_many({n: array(n) for n in same}, b, parent_name=b_name)
         if same
         else {}
     )
     for name in other:
-        a = da.from_zarr(image_store, component=f"labels/{name}/0")
-        bb = da.from_zarr(image_store, component=f"labels/{b_name}/0")
+        a = dask_from_zarr(image_store, component=f"labels/{name}/0")
+        bb = dask_from_zarr(image_store, component=f"labels/{b_name}/0")
         if _num_chunks(a) <= _num_chunks(bb):
             print(
                 f"[relate] {name} chunks differ from {b_name}'s; rechunking "

@@ -662,6 +662,8 @@ def run_status(cfgs: list[dict], multi: dict | None) -> dict:
             }
         )
     status["relations"] = relations
+    report = work / "report.html"
+    status["report"] = str(report) if report.exists() else None
     bundle = multi.get("bundle", {})
     if bundle is not False:
         fmt = (bundle or {}).get("format") or "zip"
@@ -731,6 +733,8 @@ def format_status(status: dict) -> str:
         if rel["files"] and not rel.get("current", True):
             files += " (from before the labels changed: to redo)"
         lines.append(f"  relation {rel['a']} -> {rel['b']}: {files}")
+    if status.get("report"):
+        lines.append(f"  report: {status['report']}")
     if "bundle" in status:
         bundle = status["bundle"] or "not yet"
         if status["bundle"] and not status.get("bundle_current", True):

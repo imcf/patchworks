@@ -137,3 +137,58 @@ def test_cli_position_and_distance(tmp_path, capsys):
     assert "cyto_labels_distance_um" in cilia
     with pytest.raises(SystemExit):
         main(["review", store, "--position", "cilia_labels=+z"])
+
+
+def test_cli_expect_validation_and_cellpose_intensity_range_level(
+    tmp_path, blobs, monkeypatch
+):
+    """_expect rejects malformed ranges and image normalize forwards level even without channel."""
+    import argparse
+    import types
+
+    from patchworks import _intensity, cli
+
+    assert cli._expect("cells:nuclei=1") == ("cells", "nuclei", (1, 1))
+    assert cli._expect("cells:nuclei=0-3") == ("cells", "nuclei", (0, 3))
+    for bad in ("cells:nuclei=1-", "cells:nuclei=5-2", "cells:nuclei=-1"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            cli._expect(bad)
+
+    store = to_ome_zarr(blobs, tmp_path / "nochan.zarr", axes="zyx", n_levels=2)
+    seen_calls = []
+
+    def fake_range(s, ch, **kw):
+        seen_calls.append((s, ch, kw))
+        return [(0.0, 100.0)]
+
+    monkeypatch.setattr(_intensity, "intensity_range", fake_range)
+    from patchworks.plugins import cellpose as cp
+
+    monkeypatch.setattr(cp, "cellpose_fn", lambda *a, **kw: lambda t: t)
+    args = types.SimpleNamespace(
+        image=store,
+        method="cellpose",
+        channel=None,
+        level=1,
+        normalize="image",
+        model="cpsam",
+        gpu=False,
+        diameter=None,
+        do_3d=True,
+    )
+    cli._build_fn(args, None)
+    assert seen_calls == [(store, None, {"level": 1})]
+
+
+def test_cellpose_refuses_every_channel_at_once(tmp_path):
+    """--channel none on a multi-channel image handed Cellpose the channels
+    as a spatial axis, scaled by one range pooled over all of them."""
+    store = to_ome_zarr(
+        np.zeros((2, 4, 16, 16), "uint16"),
+        tmp_path / "c.zarr",
+        axes="czyx",
+        n_levels=1,
+    )
+    args = ["segment", store, "--method", "cellpose", "--channel", "none"]
+    with pytest.raises(SystemExit, match="--channel 0"):
+        main([*args, "--tile-shape", "2,4,16,16"])

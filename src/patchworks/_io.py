@@ -325,6 +325,242 @@ def open_group_any(path: Union[str, Path], mode: str = "r"):
     return zarr.open_group(source, path=prefix, mode=mode)
 
 
+#: Micrometres in one of a spatial axis' unit (the OME-Zarr names).
+_UM_PER_UNIT = {
+    "angstrom": 1e-4,
+    "picometer": 1e-6,
+    "nanometer": 1e-3,
+    "micrometer": 1.0,
+    "millimeter": 1e3,
+    "centimeter": 1e4,
+    "meter": 1e6,
+    "inch": 25400.0,
+}
+
+
+def scale_and_offset(
+    transforms: Any, ndim: int
+) -> "tuple[list[float], list[float]] | None":
+    """One scale and one translation for a list of coordinate transforms.
+
+    Parameters
+    ----------
+    transforms : list of dict or None
+        Applied in order; `scale`, `translation`, `identity` and
+        `sequence` of those (OME-Zarr 0.4 to 0.6).
+    ndim : int
+        The number of axes.
+
+    Returns
+    -------
+    tuple of list, or None
+        `(scale, offset)`, a voxel `i` sitting at `scale * i + offset`;
+        None when some transform is neither (a rotation, a scale stored as
+        an array...).
+
+    Examples
+    --------
+    >>> scale_and_offset([{"type": "scale", "scale": [2, 4]},
+    ...                   {"type": "translation", "translation": [1, 0]},
+    ...                   {"type": "scale", "scale": [10, 1]}], 2)
+    ([20.0, 4.0], [10.0, 0.0])
+    """
+    scale, offset = [1.0] * ndim, [0.0] * ndim
+    for t in transforms or []:
+        kind = t.get("type")
+        if kind == "identity":
+            continue
+        if kind == "sequence":
+            inner = scale_and_offset(t.get("transformations"), ndim)
+            if inner is None:
+                return None
+            by, plus = inner
+        elif kind == "scale" and len(t.get("scale") or ()) == ndim:
+            by, plus = [float(v) for v in t["scale"]], [0.0] * ndim
+        elif kind == "translation" and len(t.get("translation") or ()) == ndim:
+            by, plus = [1.0] * ndim, [float(v) for v in t["translation"]]
+        else:
+            return None
+        scale = [s * b for s, b in zip(scale, by)]
+        offset = [o * b + p for o, b, p in zip(offset, by, plus)]
+    return scale, offset
+
+
+def plain_multiscales(multiscales: Any) -> Any:
+    """`multiscales` metadata as OME-Zarr 0.5 writes it, from any version.
+
+    OME-Zarr 0.6 replaced a multiscale's `axes` by `coordinateSystems`,
+    and nests each level's scale and translation in a `sequence`. Reading
+    the older keys there found the pixels, but neither axes nor voxel size:
+    volumes came out in voxels without a word.
+
+    Parameters
+    ----------
+    multiscales : list of dict or None
+        As stored.
+
+    Returns
+    -------
+    list of dict or None
+        The same when it is not 0.6; else a copy with `axes` (those of the
+        coordinate system the levels map to) and one scale and translation
+        per level.
+    """
+    if not isinstance(multiscales, list):
+        return multiscales
+    out = []
+    for ms in multiscales:
+        systems = ms.get("coordinateSystems") if isinstance(ms, dict) else None
+        if not systems or "axes" in ms:
+            out.append(ms)
+            continue
+        by_name = {c.get("name"): c for c in systems}
+        first = ((ms.get("datasets") or [{}])[0]).get(
+            "coordinateTransformations"
+        ) or [{}]
+        target = (first[-1].get("output") or {}).get("name")
+        axes = (by_name.get(target) or systems[0]).get("axes") or []
+        datasets = []
+        for ds in ms.get("datasets") or []:
+            found = scale_and_offset(
+                ds.get("coordinateTransformations"), len(axes)
+            )
+            if found is None:
+                logger.warning(
+                    "level %s: a coordinate transformation other than a "
+                    "scale and a translation is not read; its voxel size is "
+                    "taken as unknown",
+                    ds.get("path"),
+                )
+                transforms = []
+            else:
+                transforms = [
+                    {"type": "scale", "scale": found[0]},
+                    {"type": "translation", "translation": found[1]},
+                ]
+            datasets.append({**ds, "coordinateTransformations": transforms})
+        plain = {
+            k: v
+            for k, v in ms.items()
+            if k not in ("coordinateSystems", "coordinateTransformations")
+        }
+        out.append({**plain, "axes": axes, "datasets": datasets})
+    return out
+
+
+def multiscales_06(multiscales: list[dict]) -> list[dict]:
+    """`multiscales` as OME-Zarr 0.6 writes them, from 0.5's.
+
+    For the label images of a 0.6 image, which must be 0.6 as well.
+
+    Parameters
+    ----------
+    multiscales : list of dict
+        With `axes`, and a scale and translation per level.
+
+    Returns
+    -------
+    list of dict
+        With one coordinate system, `intrinsic`, every level maps to.
+    """
+    out = []
+    for ms in multiscales:
+        axes = ms["axes"]
+        datasets = []
+        for ds in ms["datasets"]:
+            scale, offset = scale_and_offset(
+                ds.get("coordinateTransformations"), len(axes)
+            ) or ([1.0] * len(axes), [0.0] * len(axes))
+            ends = {
+                "input": {"path": ds["path"]},
+                "output": {"name": "intrinsic"},
+            }
+            one = {"type": "scale", "scale": scale}
+            transform = (
+                {
+                    "type": "sequence",
+                    **ends,
+                    "transformations": [
+                        one,
+                        {"type": "translation", "translation": offset},
+                    ],
+                }
+                if any(offset)
+                else {**one, **ends}
+            )
+            datasets.append({**ds, "coordinateTransformations": [transform]})
+        rest = {k: v for k, v in ms.items() if k not in ("axes", "datasets")}
+        out.append(
+            {
+                **rest,
+                "coordinateSystems": [{"name": "intrinsic", "axes": axes}],
+                "datasets": datasets,
+            }
+        )
+    return out
+
+
+def stored_multiscales(attrs: Any) -> Any:
+    """A group's `multiscales`, wherever its version keeps them.
+
+    Parameters
+    ----------
+    attrs : Mapping
+        The zarr group's attributes.
+
+    Returns
+    -------
+    list of dict or None
+        As :func:`plain_multiscales` gives them; None without any.
+    """
+    attrs = dict(attrs)
+    found = attrs.get("multiscales") or (attrs.get("ome") or {}).get(
+        "multiscales"
+    )
+    return plain_multiscales(found)
+
+
+def level_calibration(
+    multiscale: dict, level: int
+) -> "tuple[dict[str, float], dict[str, float]]":
+    """Voxel size and offset of one pyramid level, in micrometres.
+
+    Parameters
+    ----------
+    multiscale : dict
+        A `multiscales` entry (:func:`plain_multiscales`).
+    level : int
+        The pyramid level.
+
+    Returns
+    -------
+    tuple of dict
+        `(size, offset)` per axis, the level's own transforms and then
+        those of the whole multiscale applied, each axis converted from its
+        `unit` (none: taken as micrometres). Empty when they are not a
+        scale and a translation.
+    """
+    axes = [
+        a if isinstance(a, dict) else {"name": a}
+        for a in multiscale.get("axes") or []
+    ]
+    own = multiscale["datasets"][level].get("coordinateTransformations")
+    if not own:
+        return {}, {}
+    found = scale_and_offset(
+        [*own, *(multiscale.get("coordinateTransformations") or [])],
+        len(axes),
+    )
+    if found is None:
+        return {}, {}
+    size, offset = {}, {}
+    for axis, s, o in zip(axes, *found):
+        um = _UM_PER_UNIT.get(str(axis.get("unit")).lower(), 1.0)
+        size[axis["name"]] = s * um
+        offset[axis["name"]] = o * um
+    return size, offset
+
+
 def from_zarr_any(path: Union[str, Path], component: str | None = None):
     """`dask.array.from_zarr` that also accepts a .zip bundle.
 
@@ -407,9 +643,7 @@ def load_ome_zarr(
     """
     source, prefix = open_zarr_source(store_path)
     root = zarr.open_group(source, path=prefix, mode="r")
-    # OME-ZARR 0.5 nests under "ome" key; older stores use "multiscales" directly
-    _attrs = dict(root.attrs)
-    _ms = _attrs.get("multiscales") or _attrs.get("ome", {}).get("multiscales")
+    _ms = stored_multiscales(root.attrs)
     try:
         path = _ms[0]["datasets"][level]["path"]
     except (KeyError, IndexError, TypeError) as exc:
@@ -633,10 +867,7 @@ def estimate_empty_tiles(
     z_src: Any = None
     if isinstance(image, (str, Path)):
         _root = open_group_any(image)
-        _rattr = dict(_root.attrs)
-        _rms = _rattr.get("multiscales") or _rattr.get("ome", {}).get(
-            "multiscales"
-        )
+        _rms = stored_multiscales(_root.attrs)
         try:
             _zpath = _rms[0]["datasets"][level]["path"]
         except (KeyError, IndexError, TypeError) as exc:

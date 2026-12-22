@@ -1715,6 +1715,7 @@ def test_main_runs_with_an_explicit_tile_shape_seeds_first(
     log = []
     monkeypatch.setattr(run_multi, "_run", lambda cmd, wd, **k: 0)  # convert
     monkeypatch.setattr(run_multi, "_run_bundle", lambda *a: 0)
+    monkeypatch.setattr(run_multi, "_run_finish", lambda *a: None)
 
     envs = []
 
@@ -1793,6 +1794,7 @@ def test_config_option_resolves_from_where_pixi_runs(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(run_multi, "_run", lambda cmd, wd, **k: 0)
     monkeypatch.setattr(run_multi, "_run_bundle", lambda *a: 0)
+    monkeypatch.setattr(run_multi, "_run_finish", lambda *a: None)
     monkeypatch.setattr(
         run_multi.subprocess,
         "Popen",
@@ -3393,3 +3395,95 @@ def test_halos_needed_only_when_the_merge_will_run():
     )
     assert not halos_needed({"stitch": "touch"}, False, {})
     assert not halos_needed({}, True, {})
+
+
+def test_order_relations_handles_multihop_chains_and_cycles():
+    """order_relations topologically orders chained dependencies and rejects cycles."""
+    import pytest
+    import run_multi
+
+    c, b, a, indep = {"name": "c"}, {"name": "b"}, {"name": "a"}, {"name": "i"}
+    # c (0) depends on b (1), b (1) depends on a (2), indep (3) has no deps.
+    ordered = run_multi.order_relations([c, b, a, indep], {0: 1, 1: 2})
+    assert [x["name"] for x in ordered] == ["a", "i", "b", "c"]
+
+    with pytest.raises(ValueError, match="cyclic"):
+        run_multi.order_relations([a, b], {0: 1, 1: 0})
+
+
+def test_claim_driver_release_checks_both_host_and_pid(tmp_path, monkeypatch):
+    """_release must not unlink another host's driver marker even if pid matches."""
+    import atexit
+    import json
+    import os
+    import socket
+
+    import run_multi
+
+    callbacks = []
+    monkeypatch.setattr(atexit, "register", callbacks.append)
+
+    marker = run_multi.claim_driver(tmp_path, tmp_path / "multi.yaml")
+    release = callbacks[-1]
+    assert marker.exists()
+
+    # Overwrite marker as claimed by another host sharing our same pid.
+    other = {"host": "other-node", "pid": os.getpid(), "config": "other.yaml"}
+    marker.write_text(json.dumps(other))
+    release()
+    assert marker.exists()
+
+    # Same host and pid removes the marker.
+    mine = {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "config": "mine.yaml",
+    }
+    marker.write_text(json.dumps(mine))
+    release()
+    assert not marker.exists()
+
+
+def test_drivers_racing_for_a_dead_marker_leave_one(tmp_path):
+    """Many drivers taking over the same dead marker at once: exactly one
+    wins, and its marker is the one left; no scratch file stays."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import run_multi
+
+    marker = tmp_path / run_multi.DRIVER_FILE
+    for _ in range(20):
+        marker.write_text("dead")
+        with ThreadPoolExecutor(8) as pool:
+            won = list(
+                pool.map(
+                    lambda i: run_multi._take_over_marker(
+                        marker, "dead", f"driver {i}"
+                    ),
+                    range(8),
+                )
+            )
+        assert won.count(True) == 1
+        assert marker.read_text() == f"driver {won.index(True)}"
+        assert [p.name for p in tmp_path.iterdir()] == [marker.name]
+
+
+def test_a_live_drivers_marker_is_left_alone(tmp_path):
+    """The dead marker was replaced by a live driver's since it was read:
+    not taken over."""
+    import run_multi
+
+    marker = tmp_path / run_multi.DRIVER_FILE
+    marker.write_text("alive")
+    assert not run_multi._take_over_marker(marker, "dead", "mine")
+    assert marker.read_text() == "alive"
+    assert not run_multi._place_marker(marker, "mine")
+    assert marker.read_text() == "alive"
+    # A claim left by a driver killed while taking over: ignored in time
+    claim = tmp_path / f"{marker.name}.claim"
+    claim.write_text("killed")
+    marker.write_text("dead")
+    assert not run_multi._take_over_marker(marker, "dead", "mine")
+    os.utime(claim, (1, 1))
+    assert run_multi._take_over_marker(marker, "dead", "mine")
+    assert marker.read_text() == "mine" and not claim.exists()

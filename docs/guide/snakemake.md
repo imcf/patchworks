@@ -272,6 +272,14 @@ tables stay current.
 **OME-Zarr version** — `ngff_version: "auto"` writes 0.5 (zarr v3). Set
 `"0.4"` (zarr v2, no sharding) for a reader that cannot read 0.5 yet.
 
+**The report** — a multi run ends by writing each object's parents, children
+and position into its label image's metadata (for napari's hover), checking
+the store against the OME-Zarr spec, and putting the results on one page,
+`work_dir/report.html`: counts, volumes and lengths, whether the tiling
+shows, what sits in what, the review, and a picture of each label image. It
+opens anywhere, with nothing beside it. After a review, or for a single
+run: `pixi run report work_dir/image.zarr`.
+
 **One file to copy** — a multi run ends with `image.zarr.zip`; for a single
 run, `pixi run zip --store image.zarr`. zarr, napari and patchworks read
 the store straight out of the zip. `pixi run iso` makes a read-only disk image instead, if

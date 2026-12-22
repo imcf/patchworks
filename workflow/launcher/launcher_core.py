@@ -373,6 +373,8 @@ def build_config(v: dict[str, Any]) -> dict[str, Any]:
             "sigma_units": v.get("dog_sigma_units", "px"),
             "use_gpu": v.get("dog_use_gpu", False),
         }
+        if v.get("dog_low_threshold"):
+            kwargs["low_threshold"] = v["dog_low_threshold"]
         if v.get("dog_psf"):
             decon: dict[str, Any] = {"psf": v["dog_psf"]}
             for key in ("wavelength", "na", "nimm"):
@@ -1210,6 +1212,16 @@ def controller_job_script(
     str
         The script.
     """
+    for flag, value in (
+        ("mem", mem),
+        ("time", time),
+        ("partition", partition),
+        ("qos", qos),
+        ("account", account),
+        ("gres", gres),
+    ):
+        if any(c in str(value) for c in ("\n", "\r", "\x00")):
+            raise ValueError(f"invalid SLURM {flag}: must be a single line")
     lines = [
         "#!/bin/bash -l",
         f"#SBATCH --cpus-per-task={cpus}",
@@ -2500,7 +2512,7 @@ STEPS_FILTER = (
     r"has been submitted|"
     r"^Error in rule|Finished job|"
     # The steps run_multi starts itself: relations, then the bundle.
-    r"^\[run_multi\] (\$ |relate .*: |bundle: ok|ERROR: bundling failed)"
+    r"^\[run_multi\] (\$ |relate .*: |report: |bundle: ok|ERROR: bundling failed)"
 )
 
 
@@ -2800,6 +2812,10 @@ def _run_multi_step(steps: dict, line: str) -> bool:
             log = log.group(1) if log else None
         elif "export_iso.py" in cmd:
             rule, what, log = "bundle", "", None
+        elif "finish.py" in cmd:
+            work = re.search(r"--work-dir (\S+)", cmd)
+            rule, what = "report", ""
+            log = f"{work.group(1)}/logs/finish.log" if work else None
         else:
             return False
         key = ("run_multi", rule, what)
@@ -2832,6 +2848,12 @@ def _run_multi_step(steps: dict, line: str) -> bool:
         )
         if step:
             step["state"] = "done" if outcome == "ok" else "failed"
+        return True
+    if line.startswith("[run_multi] report: "):
+        step = steps.get(("run_multi", "report", ""))
+        if step:
+            ok = line.startswith("[run_multi] report: ok")
+            step["state"] = "done" if ok else "failed"
         return True
     if line.startswith(("[run_multi] bundle: ok", "[run_multi] ERROR: bundl")):
         step = steps.get(("run_multi", "bundle", ""))
@@ -3414,6 +3436,7 @@ ADVANCED_ONLY: dict[str, tuple[str, dict[str, Any]]] = {
         {"cpx": "", "norm": "image"},
     ),
     "seeded_more": ("foreground and more settings", {"fg": "otsu", "px": ""}),
+    "dog_low_threshold": ("low_threshold (dim ends)", {"dlt": 0.0}),
     "dog_gpu": ("DoG on the GPU", {"dg": False}),
     # The stitch field's key says whether the method fills space, which
     # decides its default (see `segmentation_form`).
@@ -3665,6 +3688,7 @@ def segmentation_state(cfg: dict[str, Any], k: str = "") -> dict[str, Any]:
         v["dl"] = float(kw.get("low_sigma", 1.0))
         v["dh"] = float(kw.get("high_sigma", 3.0))
         v["dt"] = float(kw.get("threshold", 0.05))
+        v["dlt"] = float(kw.get("low_threshold") or 0.0)
         v["du"] = kw.get("sigma_units", "px")
         v["dg"] = bool(kw.get("use_gpu", False))
         decon = kw.get("decon_kwargs") or {}
@@ -4014,7 +4038,7 @@ def serve_command(
     inner = inner_command(workflow_dir, setup_cmd, serve)
     if not in_job:
         return (
-            f"nohup setsid bash -c {shlex.quote(inner)} > {shlex.quote(log)} "
+            f"setsid nohup bash -c {shlex.quote(inner)} > {shlex.quote(log)} "
             "2>&1 < /dev/null & echo PID:$!"
         )
     args = [

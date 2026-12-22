@@ -1025,3 +1025,41 @@ def test_remove_stage_stopped_before_its_marker_goes(tmp_path, monkeypatch):
     remove_stage(stage)
     assert not marker.exists()
     assert not Path(stage_trash_path(stage)).exists()
+
+
+def test_threshold_flat_nonzero_tile_returns_zeros():
+    """A flat non-zero tile in method='threshold' must return background zeros."""
+    from _pw import build_fn
+
+    fn = build_fn({"method": "threshold", "threshold": {"min_size": 0}})
+    tile = np.full((4, 8, 8), 42, dtype="uint16")
+    out = fn(tile)
+    assert out.shape == tile.shape
+    assert np.all(out == 0)
+
+
+def test_clear_preparation_removes_parts_and_halos(tmp_path):
+    """clear_preparation deletes parts and halo directories alongside seg and tiles.json."""
+    from _pw import clear_preparation, halo_path, parts_path
+
+    cfg = {"work_dir": str(tmp_path), "label_name": "cells"}
+    run = tmp_path / "cells"
+    run.mkdir(parents=True)
+    (run / "tiles.json").write_text("{}")
+    (run / "stage.zarr.done").touch()
+    (run / "seg").mkdir()
+    (run / "seg" / "0.npz").write_bytes(b"x")
+    parts = Path(parts_path(tmp_path, "cells"))
+    halo = Path(halo_path(tmp_path, "cells"))
+    parts.mkdir(parents=True)
+    halo.mkdir(parents=True)
+    (parts / "0.npz").write_bytes(b"p")
+    (halo / "0.npz").write_bytes(b"h")
+
+    clear_preparation(cfg)
+
+    assert not (run / "tiles.json").exists()
+    assert not (run / "stage.zarr.done").exists()
+    assert not (run / "seg").exists()
+    assert not parts.exists()
+    assert not halo.exists()

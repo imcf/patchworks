@@ -168,3 +168,41 @@ def test_workflow_build_fn_denoises_before_the_method(fake_careamist, tmp_path):
     tile[2:6, 8:16, 8:16] = 100
     labels = fn(tile)
     assert labels.max() == 1 and calls[-1][0] == "predict"
+
+
+def test_single_channel_thin_3d_tile_not_split_and_workdir_cleaned(
+    fake_careamist, tmp_path
+):
+    """A 1-channel (2, Y, X) 3-D edge tile stays 3-D and _release removes temp work_dir."""
+    from pathlib import Path
+
+    calls, model = fake_careamist
+    tile = np.full((2, 40, 40), 100, "uint16")
+    seen = []
+
+    def seg(t):
+        seen.append(t.shape)
+        return np.zeros(t.shape, "int32")
+
+    # tile_size 3-D or two_channel=False or spatial_ndim=3 all prevent splitting.
+    for kw in (
+        {"tile_size": (8, 32, 32)},
+        {"two_channel": False},
+        {"spatial_ndim": 3},
+    ):
+        calls.clear()
+        seen.clear()
+        fn = cam.denoise_fn(seg, model, **kw)
+        out = fn(tile)
+        assert out.shape == (2, 40, 40)
+        assert seen == [(2, 40, 40)]
+        assert calls[-1][1] == (2, 40, 40)
+        assert calls[-1][2]["axes"] == "ZYX"
+
+    assert len(cam._work_dirs) >= 1
+    work_dirs = [Path(d) for d in cam._work_dirs]
+    assert all(d.exists() for d in work_dirs)
+    cam._release()
+    assert not cam._work_dirs
+    assert not any(d.exists() for d in work_dirs)
+    assert cam._fit_patch(16, 4) <= 4

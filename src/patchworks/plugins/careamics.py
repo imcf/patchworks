@@ -31,8 +31,10 @@ BioImage.IO archive (`.zip`), Noise2Void, CARE or Noise2Noise.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import math
+import shutil
 import tempfile
 from functools import partial
 from pathlib import Path
@@ -73,6 +75,15 @@ def default_overlap(tile: Sequence[int]) -> tuple[int, ...]:
 
 # Per process: one CAREamist per model file, loaded on first use.
 _models: dict[str, Any] = {}
+_work_dirs: list[str] = []
+_work_cleanup_registered = False
+
+
+def _cleanup_work_dirs() -> None:
+    """Remove temporary CAREamics working directories created in this process."""
+    for d in _work_dirs:
+        shutil.rmtree(d, ignore_errors=True)
+    _work_dirs.clear()
 
 
 def _require_careamics():
@@ -111,6 +122,7 @@ def _load(path: str) -> Any:
     FileNotFoundError
         When *path* does not exist.
     """
+    global _work_cleanup_registered
     if path not in _models:
         from careamics import CAREamist
 
@@ -120,6 +132,10 @@ def _load(path: str) -> Any:
         # Lightning logs and checkpoints go to work_dir: keep them out of
         # the workflow directory.
         work_dir = tempfile.mkdtemp(prefix="pw_careamics_")
+        _work_dirs.append(work_dir)
+        if not _work_cleanup_registered:
+            atexit.register(_cleanup_work_dirs)
+            _work_cleanup_registered = True
         source = (
             {"bmz_path": p} if p.suffix == ".zip" else {"checkpoint_path": p}
         )
@@ -130,8 +146,9 @@ def _load(path: str) -> Any:
 
 
 def _release() -> None:
-    """Forget the loaded models (before an OOM backoff)."""
+    """Forget the loaded models and clean temporary work dirs (OOM / exit)."""
     _models.clear()
+    _cleanup_work_dirs()
     free_gpu_caches()
 
 
@@ -214,8 +231,9 @@ def denoise_tile(tile: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
         the first axis.
     cfg : dict
         `model` for the first channel, `nuclei_model` for the nuclear one
-        (which stays as it is without one), and `tile_size`,
-        `tile_overlap`, `batch_size` as :func:`denoise_image` takes them.
+        (which stays as it is without one), optional `two_channel` /
+        `spatial_ndim` hints, and `tile_size`, `tile_overlap`, `batch_size`
+        as :func:`denoise_image` takes them.
 
     Returns
     -------
@@ -227,7 +245,35 @@ def denoise_tile(tile: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
         tile_overlap=cfg.get("tile_overlap"),
         batch_size=cfg.get("batch_size", 1),
     )
-    first, nuclei = split_channels(tile)
+    arr = np.asarray(tile)
+    two_ch = cfg.get("two_channel")
+    if two_ch is False:
+        first, nuclei = arr, None
+    elif two_ch is True:
+        if arr.ndim < 3 or arr.shape[0] != 2:
+            raise ValueError(
+                f"two_channel=True expects a (2, ...) tile, got {arr.shape}"
+            )
+        first, nuclei = arr[0], arr[1]
+    else:
+        s_ndim = cfg.get("spatial_ndim")
+        if s_ndim is None and cfg.get("tile_size"):
+            s_ndim = len(cfg["tile_size"])
+        if (
+            s_ndim is None
+            and arr.ndim == 3
+            and arr.shape[0] == 2
+            and not cfg.get("nuclei_model")
+        ):
+            model_obj = _load(str(cfg["model"]))
+            axes = getattr(
+                getattr(getattr(model_obj, "cfg", None), "data_config", None),
+                "axes",
+                None,
+            )
+            if isinstance(axes, str) and "z" in axes.lower():
+                s_ndim = 3
+        first, nuclei = split_channels(arr, spatial_ndim=s_ndim)
     first = denoise_image(first, cfg["model"], **kw)
     if nuclei is None:
         return first
@@ -244,6 +290,8 @@ def denoise_fn(
     tile_size: Sequence[int] | None = None,
     tile_overlap: Sequence[int] | None = None,
     batch_size: int = 1,
+    spatial_ndim: int | None = None,
+    two_channel: bool | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Wrap *fn* so every tile is denoised before *fn* segments it.
 
@@ -263,6 +311,12 @@ def denoise_fn(
         be divisible by 2**depth of the U-Net (4 for the default N2V).
     batch_size : int, optional
         CAREamics tiles per forward pass.
+    spatial_ndim : int, optional
+        Tile spatial dimensionality (e.g. `3` prevents a thin `(2, y, x)`
+        3-D edge tile from being split as two channels).
+    two_channel : bool, optional
+        Explicitly mark whether incoming tiles stack `[membrane, nuclei]`
+        along axis 0; `False` never splits tiles.
 
     Returns
     -------
@@ -279,6 +333,8 @@ def denoise_fn(
         tile_size=tuple(tile_size) if tile_size else None,
         tile_overlap=tuple(tile_overlap) if tile_overlap else None,
         batch_size=int(batch_size),
+        spatial_ndim=int(spatial_ndim) if spatial_ndim is not None else None,
+        two_channel=two_channel,
     )
     return partial(_denoised, fn=fn, cfg=cfg)
 
@@ -458,7 +514,7 @@ def train_n2v(
     if patch_size is None:
         patch_size = (16, 64, 64) if ndim == 3 else (64, 64)
     patch_size = tuple(
-        min(int(p), _floor8(s)) for p, s in zip(patch_size, crops[0].shape)
+        _fit_patch(p, s) for p, s in zip(patch_size, crops[0].shape)
     )
     logger.info(
         "training Noise2Void on %d crop(s) of %s, patch %s",
@@ -505,3 +561,23 @@ def _floor8(n: int) -> int:
     int
     """
     return max(8, (int(n) // 8) * 8)
+
+
+def _fit_patch(patch: int, side: int) -> int:
+    """Clamp *patch* to fit within *side*, aligned to 8 when `side >= 8`.
+
+    Parameters
+    ----------
+    patch : int
+        Requested patch extent along one axis.
+    side : int
+        Crop extent along the same axis.
+
+    Returns
+    -------
+    int
+    """
+    s = int(side)
+    if s < 8:
+        return min(int(patch), max(1, s))
+    return min(int(patch), _floor8(s))

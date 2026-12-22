@@ -31,6 +31,10 @@ tile_process("image.zarr", fn, channel=1, tile_shape=(16, 1024, 1024), overlap=[
   With the API, pass the range: `intensity_range=patchworks.intensity_range(
   "image.zarr", 1, percentiles=(1, 99.9))[0]`; without it the threshold is
   in raw counts.
+- `low_threshold` keeps the dim end of a cilium without keeping dim specks:
+  an object is then every connected voxel above it, provided one is above
+  `threshold`. Try a third to a half of `threshold`, with an `overlap` that
+  covers the length of a dim end.
 - `connectivity=3` (3-D) joins voxels touching at an edge or corner, so an
   oblique cilium is one object rather than a row of fragments. With the API,
   pass the same value to `merge_tile_labels`; the workflow does it for you.

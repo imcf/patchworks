@@ -310,3 +310,28 @@ def test_relation_workbook_csv_replace_order(scene, tmp_path, monkeypatch):
     # The parent csv went first; the child (last) is still absent, so the
     # pair does not look complete to the up-to-date check.
     assert _leftovers(out) == ["r_cyto_labels.csv"]
+
+
+def test_a_zip_bundle_is_reviewed_read_only(scene):
+    """A zipped store opens (napari-chunked-regionprops shows its corrected
+    tables through this), keeps its decisions, and refuses new ones."""
+    import os
+    import zipfile
+
+    rv = Review(scene, expect=EXPECT)
+    rv.decide("cilia_labels", 4, "wrong")
+    bundle = f"{scene}.zip"
+    root = os.path.dirname(str(scene))
+    with zipfile.ZipFile(bundle, "w") as archive:
+        for here, _, files in os.walk(scene):
+            for f in files:
+                path = os.path.join(here, f)
+                archive.write(path, os.path.relpath(path, root))
+
+    zipped = Review(bundle, expect=EXPECT)
+    assert 4 not in zipped.effective("cilia_labels").index
+    pd.testing.assert_frame_equal(
+        zipped.effective("cyto_labels"), rv.effective("cyto_labels")
+    )
+    with pytest.raises(PermissionError):
+        zipped.decide("cilia_labels", 5, "wrong")

@@ -172,14 +172,27 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
         return partial(_threshold_label, threshold=float(threshold))
     if args.method == "cellpose":
         from .plugins.cellpose import cellpose_fn
+        from .plugins.ome_zarr import _multiscale_meta
+
+        axes = [a["name"] for a in (_multiscale_meta(args.image) or {})["axes"]]
+        if args.channel is None and "c" in axes:
+            # The tiles would hold every channel along a leading axis that
+            # Cellpose takes for z (or y), scaled by one range pooled over
+            # all of them.
+            raise SystemExit(
+                f"--method cellpose segments one channel, and {args.image} "
+                "has a channel axis: name it (--channel 0)"
+            )
 
         # One intensity range for every tile, not each tile's own percentiles
         # (which give neighbouring tiles different contrast).
         image_range = None
-        if args.normalize == "image" and args.channel is not None:
+        if args.normalize == "image":
             from ._intensity import intensity_range
 
-            image_range = intensity_range(args.image, args.channel)
+            image_range = intensity_range(
+                args.image, args.channel, level=args.level
+            )
         return cellpose_fn(
             args.model,
             gpu=args.gpu,
@@ -200,6 +213,7 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
             use_gpu=args.gpu,
             voxel_size=voxel or None,
             sigma_units=args.sigma_units,
+            low_threshold=args.low_threshold,
         )
     # custom: "module:function"
     module, _, name = args.fn.partition(":")
@@ -275,7 +289,7 @@ def _cmd_segment(args: argparse.Namespace) -> int:
     if args.denoise:
         from .plugins.careamics import denoise_fn
 
-        fn = denoise_fn(fn, args.denoise)
+        fn = denoise_fn(fn, args.denoise, two_channel=False)
     tile_shape: Any = args.tile_shape
     if tile_shape not in (None, "auto"):
         tile_shape = _ints(tile_shape)
@@ -463,6 +477,25 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     else:
         print(f"{errors} error(s), {warnings} warning(s)")
     return 1 if errors else 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    """Run `patchworks report`: a store's results on one HTML page.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: store, out, no_pictures.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._report import run_report
+
+    print(run_report(args.store, args.out, pictures=not args.no_pictures))
+    return 0
 
 
 def _cmd_fix_metadata(args: argparse.Namespace) -> int:
@@ -668,12 +701,22 @@ def _expect(text: str) -> tuple[str, str, tuple[int, int]]:
     """
     pair, sep, rng = text.partition("=")
     parent, child = _pair(pair)
-    try:
-        lo, _, hi = rng.partition("-")
-        bounds = (int(lo), int(hi or lo))
-    except ValueError:
-        bounds = None
-    if not sep or bounds is None:
+    bounds = None
+    if sep and rng:
+        lo_s, dash, hi_s = rng.partition("-")
+        try:
+            if dash:
+                if lo_s and hi_s:
+                    lo, hi = int(lo_s), int(hi_s)
+                    if 0 <= lo <= hi:
+                        bounds = (lo, hi)
+            else:
+                val = int(lo_s)
+                if val >= 0:
+                    bounds = (val, val)
+        except ValueError:
+            bounds = None
+    if bounds is None:
         raise argparse.ArgumentTypeError(
             f"expected PARENT:CHILD=N or PARENT:CHILD=MIN-MAX, got {text!r}"
         )
@@ -937,6 +980,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="intensity (threshold) or DoG cutoff (dog); threshold "
         "defaults to Otsu over the whole image",
     )
+    g.add_argument(
+        "--low-threshold",
+        type=float,
+        help="dog: also keep dimmer voxels, above this, that are connected "
+        "to one above --threshold",
+    )
     g.add_argument("--low-sigma", type=_floats, default=(1.0,))
     g.add_argument("--high-sigma", type=_floats, default=(3.0,))
     g.add_argument(
@@ -1014,6 +1063,20 @@ def build_parser() -> argparse.ArgumentParser:
         "-q", "--quiet", action="store_true", help="only what is wrong"
     )
     p.set_defaults(func=_cmd_validate)
+
+    p = sub.add_parser(
+        "report",
+        help="the results on one HTML page: counts, sizes, seams, what sits "
+        "in what, a picture of each label image",
+    )
+    p.add_argument("store")
+    p.add_argument(
+        "--out", metavar="FILE", help="default: report.html beside the store"
+    )
+    p.add_argument(
+        "--no-pictures", action="store_true", help="numbers and charts only"
+    )
+    p.set_defaults(func=_cmd_report)
 
     p = sub.add_parser(
         "fix-metadata",

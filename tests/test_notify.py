@@ -170,3 +170,15 @@ def test_done_mail_says_what_the_run_made():
 
     subject, _ = done_message(["/w/cells/labels.done"], **where)
     assert subject == "[patchworks] done: cells in /w"
+
+
+def test_slurm_mail_extra_rejects_injection_and_options():
+    """Whitespace, newlines, shell metacharacters, and leading '-' raise ValueError."""
+    for bad in (
+        "a@b.com --partition=gpu",
+        "-x@b.com",
+        "a@b.com\n--foo",
+        "a@b.com;id",
+    ):
+        with pytest.raises(ValueError, match="notify_email"):
+            slurm_mail_extra(bad)

@@ -22,7 +22,7 @@ From the API:
 
 >>> from patchworks.plugins.watershed import watershed_fn  # doctest: +SKIP
 >>> fn = watershed_fn(max_radius_um=12, voxel_size={"z": 0.5, "y": 0.2, "x": 0.2})  # doctest: +SKIP
->>> tile_process(two_channel_image, fn, channel_axis=0, ...)  # doctest: +SKIP
+>>> labels = fn(two_channel_tile)  # (2, [z,] y, x) membrane + nuclei  # doctest: +SKIP
 
 The same seeded flooding runs on a U-Net boundary map in
 :mod:`patchworks.plugins.plantseg` (`segmentation: "nuclei_watershed"`),
@@ -147,9 +147,10 @@ def nuclei_seeds(
 
     smooth = ndi.gaussian_filter(np.asarray(nuclei, "float32"), sigma)
     if threshold is None:
+        finite = smooth[np.isfinite(smooth)]
         threshold = (
-            float(threshold_otsu(smooth))
-            if smooth.max() > smooth.min()
+            float(threshold_otsu(finite))
+            if finite.size and finite.max() > finite.min()
             else float("inf")
         )
     mask = smooth > threshold
@@ -179,7 +180,7 @@ def seeds_from_labels(labels: np.ndarray) -> np.ndarray:
         labels = np.rint(labels)
     ids, inverse = np.unique(labels.astype("int64"), return_inverse=True)
     out = inverse.reshape(labels.shape).astype("int32")
-    if ids[0] != 0:
+    if ids.size and ids[0] != 0:
         out += 1  # no background in this tile: every id shifts up one
     return out
 
@@ -319,9 +320,10 @@ def foreground_mask(
     if foreground is not None:
         smooth = ndi.gaussian_filter(np.asarray(membrane, "float32"), sigma)
         if foreground == "otsu":
+            finite = smooth[np.isfinite(smooth)]
             thr = (
-                float(threshold_otsu(smooth))
-                if smooth.max() > smooth.min()
+                float(threshold_otsu(finite))
+                if finite.size and finite.max() > finite.min()
                 else float("inf")
             )
         else:
@@ -459,6 +461,7 @@ def watershed_fn(
     sigma_units: str = "px",
     seeds: str = "channel",
     voxel_size: dict[str, float] | None = None,
+    spatial_ndim: int | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Return a nuclei-seeded watershed for `tile_process`.
 
@@ -497,6 +500,9 @@ def watershed_fn(
         it is. The workflow sets this itself when `seed_labels` is used.
     voxel_size : dict of str to float, optional
         `{"z": .., "y": .., "x": ..}` in micrometres.
+    spatial_ndim : int, optional
+        Tile spatial dimensionality; prevents a thin `(2, y, x)` single-channel
+        3-D tile from being split as `[membrane, nuclei]`.
 
     Returns
     -------
@@ -514,7 +520,11 @@ def watershed_fn(
             "max_radius_um needs voxel_size (the image calibration)"
         )
     if not (
-        foreground in FOREGROUND_MODES or isinstance(foreground, (int, float))
+        foreground in FOREGROUND_MODES
+        or (
+            isinstance(foreground, (int, float))
+            and not isinstance(foreground, bool)
+        )
     ):
         raise ValueError(
             f'foreground must be "otsu", a number or null, got {foreground!r}'
@@ -534,6 +544,7 @@ def watershed_fn(
         sigma_units=sigma_units,
         seeds=seeds,
         voxel_size=voxel_size,
+        spatial_ndim=spatial_ndim,
     )
     return partial(_run, cfg=cfg)
 
@@ -580,7 +591,7 @@ def _run(tile: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     """
     from scipy import ndimage as ndi
 
-    membrane, nuclei = split_channels(tile)
+    membrane, nuclei = split_channels(tile, cfg.get("spatial_ndim"))
     if nuclei is None:
         raise missing_seeds_error(tile.shape)
     ndim = membrane.ndim

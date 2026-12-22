@@ -155,6 +155,7 @@ def _remember_connection(client, target: str, reopen=None) -> None:
         if now - entry["used"] > _RESUME_IDLE or not (
             transport and transport.is_active()
         ):
+            entry["reopen"] = None
             entry["client"].close()
             kept.pop(token, None)
     token = secrets.token_urlsafe(24)
@@ -179,8 +180,10 @@ def _forget_resume(close: bool = False) -> None:
         Also close the connection (default False).
     """
     entry = _connections().pop(st.session_state.pop("resume_token", ""), None)
-    if close and entry is not None:
-        entry["client"].close()
+    if entry is not None:
+        entry["reopen"] = None
+        if close:
+            entry["client"].close()
     try:
         st.query_params.pop(_RESUME_PARAM, None)
     except Exception:  # noqa: BLE001 - outside the page's thread
@@ -962,6 +965,7 @@ SHORT_KEYS = {
     "dl": "dog_low_sigma",
     "dh": "dog_high_sigma",
     "dt": "dog_threshold",
+    "dlt": "dog_low_threshold",
     "du": "dog_sigma_units",
     "dg": "dog_use_gpu",
     "psf": "dog_psf",
@@ -1734,6 +1738,13 @@ def segmentation_form(
             ["px", "um"],
             **_init(f"{k}du"),
         )
+        with advanced_only("dog_low_threshold", k):
+            v["dog_low_threshold"] = st.number_input(
+                "low_threshold (0 = off)",
+                min_value=0.0,
+                format="%.4f",
+                **_init(f"{k}dlt", value=0.0),
+            )
         with advanced_only("dog_gpu", k):
             v["dog_use_gpu"] = st.checkbox(
                 "blur/label on GPU (cupy)", **_init(f"{k}dg", value=False)
@@ -3944,6 +3955,12 @@ def _open_tunnel(
             t = mine.get_transport() if mine is not None else None
             if t is not None and t.is_active():
                 return t
+            if mine is not None:
+                try:
+                    mine.close()
+                except Exception:  # noqa: BLE001 - already dropped
+                    pass
+                own["client"] = None
             if reopen is not None:
                 try:
                     mine = reopen()
@@ -4031,8 +4048,11 @@ def _open_tunnel(
             """Stop listening, and close the tunnel's own connection."""
             self.shutdown()
             self.server_close()
-            if own["client"] is not None:
-                own["client"].close()
+            with lock:
+                mine = own["client"]
+                own["client"] = None
+            if mine is not None:
+                mine.close()
 
     server = None
     for want in dict.fromkeys(
@@ -4059,7 +4079,11 @@ def _stop_neuroglancer(ng: dict) -> None:
     tunnel = _tunnels().pop(ng["log"], None)
     if tunnel is not None:
         tunnel.close()
-    stop = f"scancel {ng['job']}" if ng.get("job") else f"kill {ng['pid']}"
+    stop = (
+        f"scancel {shlex.quote(str(ng['job']))}"
+        if ng.get("job")
+        else f"kill -- -{shlex.quote(str(ng['pid']))}"
+    )
     try:
         run(get_client(), stop, timeout=30)
     except Exception:  # noqa: BLE001 - it may have ended already
@@ -4127,6 +4151,11 @@ def neuroglancer_view(store: str) -> None:
             minutes = core.SERVE_TIMES.get(where.rsplit(", ", 1)[-1], 360)
             info = cluster_info() if in_job else None
             qos = core.qos_for(info, None, minutes) if info else ""
+            preset = st.session_state.get("preset", {})
+            partition = preset.get("controller_partition", "")
+            account = st.session_state.get(
+                "ctrl_account", preset.get("controller_account", "")
+            )
             local_port = _free_local_port()
             log = f"{wf_dir}/{core.LOG_DIR}/serve_{int(time.time())}.log"
             run(get_client(), f"mkdir -p {shlex.quote(wf_dir)}/{core.LOG_DIR}")
@@ -4139,7 +4168,9 @@ def neuroglancer_view(store: str) -> None:
                     log,
                     in_job=in_job,
                     time=core._duration(minutes),
+                    partition=partition,
                     qos=qos,
+                    account=account,
                     link_port=local_port,
                 ),
                 timeout=60,
@@ -4271,6 +4302,8 @@ def job_results(status: dict) -> None:
                 st.caption(f"{name}: not yet")
             for path in rel["files"]:
                 download_button(path, f"{name}: {path.rsplit('/', 1)[-1]}")
+        if status.get("report"):
+            download_button(status["report"], "the report: report.html")
         store = f"{status['work_dir'].rstrip('/')}/image.zarr"
         bundle = status.get("bundle")
         st.markdown("**Look at it**")
@@ -4495,7 +4528,14 @@ with st.sidebar:
             _forget_resume(close=True)
             # Not straight back in with the SSH key: you asked to leave.
             st.session_state["disconnected"] = True
-            for key in ("ssh_client", "sftp", "preset", "pixi_envs", "plans"):
+            for key in (
+                "ssh_client",
+                "sftp",
+                "preset",
+                "pixi_envs",
+                "plans",
+                "neuroglancer",
+            ):
                 st.session_state.pop(key, None)
             st.rerun()
 

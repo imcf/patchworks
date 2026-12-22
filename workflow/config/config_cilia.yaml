@@ -10,6 +10,7 @@ custom:
     low_sigma: 1.0 # pixels
     high_sigma: 3.0
     threshold: 0.05 # fraction of the channel's intensity range
+    # low_threshold: 0.02 # also keep dimmer voxels joined to those above threshold (dim ends)
     connectivity: 3 # keep oblique cilia whole
     # sigma_units: "px" # or "um": sigmas in micrometres
     # use_gpu: false    # blur and label on the GPU (needs cupy)

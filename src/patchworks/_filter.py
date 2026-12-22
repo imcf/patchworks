@@ -50,6 +50,43 @@ def _volumes(cols: dict[str, np.ndarray]) -> tuple[np.ndarray, str]:
     return np.asarray(cols["area_voxels"], dtype=float), "voxels"
 
 
+def _lengths_and_unit(
+    store: Union[str, Path], name: str, cols: dict
+) -> tuple[np.ndarray, str]:
+    """Each object's length along its main axis and its unit (`"µm"` or `"voxels"`).
+
+    Parameters
+    ----------
+    store : str or Path
+        The OME-Zarr image.
+    name : str
+        The label image the table belongs to (its axes and pixel size).
+    cols : dict
+        Its object table's columns.
+
+    Returns
+    -------
+    tuple of (np.ndarray, str)
+        The lengths in table order (`NaN` when the table records no spread)
+        and their unit (`"µm"` when calibrated, else `"voxels"`).
+    """
+    import pandas as pd
+
+    from ._io import open_group_any
+    from ._tables import _level0, _spatial_axes, shape_columns
+    from .plugins.ome_zarr import read_pixel_size
+
+    path = _group(store, name)
+    group = open_group_any(path)
+    axes = _spatial_axes(group, _level0(group).ndim)
+    px = read_pixel_size(path)
+    shape = shape_columns(pd.DataFrame(cols), axes, px)
+    for key, unit in (("length_um", "µm"), ("length_voxels", "voxels")):
+        if key in shape:
+            return np.asarray(shape[key], dtype=float), unit
+    return np.full(len(cols["label"]), np.nan), ("µm" if px else "voxels")
+
+
 def _lengths(store: Union[str, Path], name: str, cols: dict) -> np.ndarray:
     """Each object's length along its main axis, from the spread its table
     records.
@@ -69,20 +106,8 @@ def _lengths(store: Union[str, Path], name: str, cols: dict) -> np.ndarray:
         The lengths in table order, µm when calibrated, else voxels; NaN
         when the table records no spread.
     """
-    import pandas as pd
-
-    from ._io import open_group_any
-    from ._tables import _level0, _spatial_axes, shape_columns
-    from .plugins.ome_zarr import read_pixel_size
-
-    path = _group(store, name)
-    group = open_group_any(path)
-    axes = _spatial_axes(group, _level0(group).ndim)
-    shape = shape_columns(pd.DataFrame(cols), axes, read_pixel_size(path))
-    for key in ("length_um", "length_voxels"):
-        if key in shape:
-            return np.asarray(shape[key], dtype=float)
-    return np.full(len(cols["label"]), np.nan)
+    lengths, _ = _lengths_and_unit(store, name, cols)
+    return lengths
 
 
 def two_humps(volumes: np.ndarray, cut: float) -> bool:
@@ -102,13 +127,16 @@ def two_humps(volumes: np.ndarray, cut: float) -> bool:
     -------
     bool
     """
-    v = np.log10(volumes[volumes > 0])
+    pos = volumes[volumes > 0]
+    if pos.size < 2 or cut <= 0 or pos.min() == pos.max():
+        return False
+    v = np.log10(pos)
     counts, edges = np.histogram(v, 16)
     at = int(np.clip(np.searchsorted(edges, np.log10(cut)) - 1, 0, 15))
     below, above = counts[:at], counts[at + 1 :]
     if not below.size or not above.size:
         return False
-    return counts[at] < 0.5 * min(below.max(), above.max())
+    return bool(counts[at] < 0.5 * min(below.max(), above.max()))
 
 
 def suggest_min_volume(volumes: np.ndarray) -> float:
@@ -164,9 +192,20 @@ def _histogram(volumes: np.ndarray, unit: str, cut: float) -> list[str]:
     Returns
     -------
     list of str
-        One line per bin, 16 bins.
+        One line per bin, 16 bins (1 line when constant, empty when none).
     """
     v = volumes[volumes > 0]
+    if v.size == 0:
+        return []
+    if v.min() == v.max():
+        val = float(v[0])
+        mark = (
+            "  <- cut" if abs(cut - val) <= 1e-12 * max(1.0, abs(val)) else ""
+        )
+        return [
+            f"  {val:10.4g} - {val:<10.4g} {unit} {v.size:>10,} "
+            f"{'#' * 40}{mark}"
+        ]
     edges = np.logspace(np.log10(v.min()), np.log10(v.max()), 17)
     counts, _ = np.histogram(v, edges)
     width = max(counts.max(), 1)
@@ -191,19 +230,33 @@ def size_report(store: Union[str, Path], name: str) -> dict[str, Any]:
     Returns
     -------
     dict
-        `unit`, `n`, `quantiles` ({percent: volume}), `suggested`
-        (the cut from :func:`suggest_min_volume`), `histogram` (lines),
-        `two_humps`, `cuts`: for the suggestion and round values around
-        it, the objects kept and, when the table relates them to a parent,
-        kept per parent; `length_quantiles` and `by_length`, the same
-        for lengths along the main axis.
+        `unit`, `length_unit`, `n`, `quantiles` ({percent: volume}),
+        `suggested` (the cut from :func:`suggest_min_volume`), `histogram`
+        (lines), `two_humps`, `cuts`: for the suggestion and round values
+        around it, the objects kept and, when the table relates them to a
+        parent, kept per parent; `length_quantiles` and `by_length`, the
+        same for lengths along the main axis.
     """
     from ._tables import read_columns
 
     cols = read_columns(_group(store, name))
     volumes, unit = _volumes(cols)
     suggested = suggest_min_volume(volumes)
-    lengths = _lengths(store, name, cols)
+    lengths, length_unit = _lengths_and_unit(store, name, cols)
+    if volumes.size == 0:
+        return {
+            "unit": unit,
+            "length_unit": length_unit,
+            "n": 0,
+            "quantiles": {},
+            "suggested": 0.0,
+            "histogram": [],
+            "two_humps": False,
+            "cuts": [],
+            "length_quantiles": {},
+            "by_length": [],
+        }
+
     parents = {}
     for key in cols:
         if key.endswith("_id"):
@@ -261,6 +314,7 @@ def size_report(store: Union[str, Path], name: str) -> dict[str, Any]:
     )
     return {
         "unit": unit,
+        "length_unit": length_unit,
         "n": int(volumes.size),
         "quantiles": {
             q: float(np.percentile(volumes, q))
@@ -298,12 +352,18 @@ def format_size_report(name: str, report: dict[str, Any]) -> str:
     """
     unit = report["unit"]
     lines = [f"{name}: {report['n']:,} objects, volume in {unit}"]
-    lines.append(
-        "  percentiles: "
-        + ", ".join(f"{q}%: {v:.4g}" for q, v in report["quantiles"].items())
-    )
-    lines.append("  histogram (log scale):")
-    lines += report["histogram"]
+    if report["n"] == 0:
+        return "\n".join(lines)
+    if report.get("quantiles"):
+        lines.append(
+            "  percentiles: "
+            + ", ".join(
+                f"{q}%: {v:.4g}" for q, v in report["quantiles"].items()
+            )
+        )
+    if report.get("histogram"):
+        lines.append("  histogram (log scale):")
+        lines += report["histogram"]
     if report.get("two_humps", True):
         lines.append(
             f"  suggested min_volume: {report['suggested']:.3g} {unit} (the "
@@ -340,22 +400,29 @@ def format_size_report(name: str, report: dict[str, Any]) -> str:
                 f"    {fmt(row[key]):<10} {row['kept']:>12,} objects{extra}"
             )
 
-    table(
-        "  what a min_volume keeps:",
-        "min_volume",
-        report["cuts"],
-        lambda v: f"{v:.3g}",
-    )
+    if report.get("cuts"):
+        table(
+            "  what a min_volume keeps:",
+            "min_volume",
+            report["cuts"],
+            lambda v: f"{v:.3g}",
+        )
     if report.get("length_quantiles"):
+        lunit = report.get("length_unit", "µm")
         lines.append(
-            "  length along the main axis (µm): "
+            f"  length along the main axis ({lunit}): "
             + ", ".join(
                 f"{q}%: {v:.3g}" for q, v in report["length_quantiles"].items()
             )
         )
-        table(
+        title = (
             "  what a min_length (µm) keeps -- a cilium is a rod >~1 µm, a "
-            "speck as short as the optics allow (~0.3-0.5 µm):",
+            "speck as short as the optics allow (~0.3-0.5 µm):"
+            if lunit == "µm"
+            else f"  what a min_length ({lunit}) keeps:"
+        )
+        table(
+            title,
             "min_length",
             report["by_length"],
             lambda v: f"{v:g}",
@@ -405,11 +472,20 @@ def filter_labels(
         If *out* is *name*: the result is computed lazily from `labels/<name>`
         while writing it replaces that group, so the source would be deleted
         before it is read. Nothing is written.
+    StaleTableError
+        If the label array changed since its object table was written.
     """
 
     from ._io import open_group_any
     from ._provenance import PROVENANCE_KEY
-    from ._tables import _level0, read_columns, table_meta, write_table
+    from ._tables import (
+        StaleTableError,
+        _level0,
+        is_stale,
+        read_columns,
+        table_meta,
+        write_table,
+    )
     from .plugins.ome_zarr import write_labels
 
     out = out or f"{name}_filtered"
@@ -421,6 +497,10 @@ def filter_labels(
             "would delete the source before it is read; give another name"
         )
     group_path = _group(store, name)
+    if is_stale(group_path):
+        raise StaleTableError(
+            f"object table for {name!r} is out of date; recompute it before filtering"
+        )
     cols = read_columns(group_path)
     volumes, unit = _volumes(cols)
     keep = np.ones(volumes.size, bool)

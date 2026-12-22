@@ -67,6 +67,10 @@ add_pyramid("flat.zarr", base="0", n_levels=5)
 A store written by an older version, or edited by hand, can be checked and
 repaired with `patchworks fix-metadata scan.zarr`.
 
+OME-Zarr 0.4, 0.5 and 0.6 images are read, their voxel size converted from
+the unit their axes name. Images are written as 0.5 (or 0.4); label images
+take the version of the image they go into, 0.6 included.
+
 ## View in napari
 
 ```python
@@ -79,9 +83,10 @@ view_in_napari("scan.zarr", channel=0)   # one channel
 Only what is on screen is read, so it opens at once even for terabytes.
 Each label image's metadata names its image (`source`), and can hold each
 object's values (volume, length, parent, position...), shown when hovering
-over it: the workflow writes them after the merge, `patchworks tables` after
-measuring, and `patchworks fix-metadata scan.zarr --properties` after the
-relations or a review. Only for label images of up to 50,000 objects: the
+over it: the workflow writes them (a multi run with the parents and
+positions, at its end), and so does `patchworks tables` after measuring;
+`patchworks fix-metadata scan.zarr --properties` writes them again after a
+review. Only for label images of up to 50,000 objects: the
 values are one list in the metadata, read whenever the label image is
 opened. Neuroglancer shows them for any number (below).
 Each channel is a layer of its own, so several can be shown together; only
@@ -112,7 +117,13 @@ that opens Neuroglancer with each channel as a layer (named, coloured, the
 first shown) and every label image as a segmentation layer: click an object
 for its id, show only the ones selected. Every URL holds a random token, and
 only the store is served, read-only. Serve the unzipped `image.zarr`, not
-the bundle. No 3-D meshes: objects are shown in cross-section.
+the bundle.
+
+Objects in 3-D: switch to the four-panel (or 3D) layout and double-click
+objects, or tick them in the *Seg.* tab. Each one's surface is made when it
+is asked for, from its box in the object table, so nothing is computed
+beforehand or added to the store. It needs an object table, a voxel size and
+more than one plane; a very large object is taken from a coarser level.
 
 A label image with an object table shows each object's values beside its id
 in the layer's *Seg.* tab: volume, length, the object it sits in, its

@@ -412,3 +412,43 @@ def test_every_tile_is_standardized_with_the_image_stats(
     assert seen[-1] == [("fixed", 500.0, 50.0), "tensor"]
     # Restored afterwards.
     assert sub.get_test_augmentations(tile)[0] == "own"
+
+
+def test_outer_retry_on_oom_tries_the_smallest_patch_again(
+    fake_plantseg, monkeypatch
+):
+    """Every patch size out of memory: the outer retry waits, then tries the
+    smallest again -- not every size once more after each wait."""
+    from patchworks._gpu import is_oom, retry_on_oom
+    from patchworks.plugins import plantseg as pl
+
+    assert is_oom(
+        RuntimeError("PlantSeg GPU out of memory even at patch (8, 64, 64)")
+    )
+
+    predict = sys.modules["plantseg.functionals.prediction"].unet_prediction
+    attempts = []
+
+    def temporary_contention(raw, input_layout, model_name, model_id, **kw):
+        attempts.append(kw["patch"])
+        # Fail every patch size during attempt 1 (until smallest fails too), then succeed.
+        if len(attempts) <= 2:
+            raise RuntimeError("CUDA out of memory")
+        return predict(raw, input_layout, model_name, model_id, **kw)
+
+    monkeypatch.setattr(
+        sys.modules["plantseg.functionals.prediction"],
+        "unet_prediction",
+        temporary_contention,
+    )
+    monkeypatch.setattr(
+        pl,
+        "retry_on_oom",
+        lambda call, *, enabled=True, on_release=None: retry_on_oom(
+            call, enabled=enabled, on_release=on_release, backoff=0
+        ),
+    )
+    tile = np.random.default_rng(0).random((8, 80, 80), "float32")
+    out = pl.predict_boundaries(tile, _cfg(patch=(8, 80, 80)))
+    assert out.shape == tile.shape
+    assert attempts == [(8, 80, 80), (8, 64, 64), (8, 64, 64)]

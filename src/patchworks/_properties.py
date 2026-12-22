@@ -226,9 +226,11 @@ def write_label_properties(
         )
         return f"labels/{name}: no per-object values ({why})"
     entries = label_properties(df)
-    write_ngff_attrs(
-        group, **{"image-label": {**image_label, "properties": entries}}
-    )
+    # The same values are not written again: a touched store is packed again.
+    if image_label.get("properties") != entries:
+        write_ngff_attrs(
+            group, **{"image-label": {**image_label, "properties": entries}}
+        )
     return (
         f"labels/{name}: values of {len(entries):,} objects "
         f"({', '.join(map(str, df.columns))})"
@@ -286,10 +288,17 @@ def _summary(df: "pd.DataFrame") -> list[str]:
                 for v in values
             ]
         elif col.endswith("_id"):
+            import pandas as pd
+
             parent = col[: -len("_id")]
-            fmt = [f"in {parent} {int(v)}" if v else "" for v in values]
+            fmt = [
+                f"in {parent} {int(v)}" if pd.notna(v) and v else ""
+                for v in values
+            ]
         elif col in ("position", "qc"):
-            fmt = [str(v) if v else "" for v in values]
+            import pandas as pd
+
+            fmt = [str(v) if pd.notna(v) and v else "" for v in values]
         else:
             continue
         for row, text in zip(parts, fmt):
@@ -327,6 +336,8 @@ def neuroglancer_properties(df: "pd.DataFrame") -> dict[str, Any]:
     >>> info["inline"]["properties"][2]
     {'id': 'tags', 'type': 'tags', 'tags': ['apical'], 'values': [[0], []]}
     """
+    import pandas as pd
+
     props: list[dict[str, Any]] = [
         {"id": "label", "type": "label", "values": _summary(df)}
     ]
@@ -336,7 +347,7 @@ def neuroglancer_properties(df: "pd.DataFrame") -> dict[str, Any]:
         values = df[col].to_numpy()
         if col in ("position", "qc"):
             for row, v in zip(tag_values, values):
-                if v:
+                if pd.notna(v) and v:
                     tag = _property_id(str(v))
                     if tag not in tags:
                         tags.append(tag)

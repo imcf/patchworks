@@ -25,6 +25,7 @@ from ._chunks import (
     safe_worker_count,
 )
 from ._cluster import _client_is_in_process, _distributed_client
+from ._distributed import Overlap, normalize_overlap
 from ._io import _COMPRESSION, auto_empty_threshold, is_remote, load_ome_zarr
 from ._provenance import provenance, write_provenance
 from ._merge import _remove_scratch, _scratch_store, zarr_native_merge
@@ -827,7 +828,7 @@ def tile_process(
     tile_shape: Union[
         tuple[int, ...], Callable[[tuple, Any], tuple], str, None
     ] = None,
-    overlap: int = 16,
+    overlap: Overlap = 16,
     channel: int | None = 0,
     level: int = 0,
     use_gpu: bool = False,
@@ -881,13 +882,15 @@ def tile_process(
               tile_fn = partial(auto_tile_shape_cellpose, diameter=30, use_gpu=True)
               result = tile_process("image.zarr", fn, tile_shape=tile_fn)
 
-    overlap : int, optional
+    overlap : int or sequence of int, optional
         Voxels of overlap (halo) added to each tile before *fn* is called, so
         objects near tile boundaries have enough spatial context to be
-        segmented correctly (Cellpose, StarDist, …). The halo is trimmed off
-        before merging — the output has the original shape. Defaults to `16`;
-        set it to roughly one object diameter (see `auto_overlap`) for best
-        results, or `0` to disable.
+        segmented correctly (Cellpose, StarDist, …). Accepts either one integer
+        or a per-axis sequence (e.g. from `auto_overlap(..., voxel_size=...)`);
+        1-voxel-thick tile axes automatically receive depth `0`. The halo is
+        trimmed off before merging — the output has the original shape.
+        Defaults to `16`; set it to roughly one object diameter (see
+        `auto_overlap`) for best results, or `0` to disable.
 
         Merging is always **touching-label** based: after the halo is trimmed,
         labels that touch across a tile boundary are merged into one object.
@@ -1133,12 +1136,12 @@ def tile_process(
 
     image_for_threshold = image
 
-    # Overlap — build a per-axis depth dict (clips to fit each axis).
-    # An integer depth raises if any axis is smaller than the depth, so we
-    # cap per axis. In practice z-axis of size 1 (2-D Cellpose) gets depth=0.
+    # Overlap — build a per-axis depth dict (clips to fit each axis and
+    # drops halos on 1-voxel-thick tile axes).
+    _halo = normalize_overlap(overlap, image.ndim, tile_shape=_tile)
     _depth: dict[int, int] = {
-        ax: min(overlap, max(0, sum(c) - 1))
-        for ax, c in enumerate(image.chunks)
+        ax: min(h, max(0, sum(c) - 1))
+        for ax, (h, c) in enumerate(zip(_halo, image.chunks))
     }
 
     # Wrap fn with optional empty-tile skipping
@@ -1235,7 +1238,7 @@ def tile_process(
         return out
 
     _meta = np.empty((0,) * image.ndim, dtype=np.int32)
-    if overlap > 0:
+    if any(_depth.values()):
         # Halo, fn, trim in one pass.
         labeled = da.map_overlap(
             active_fn,

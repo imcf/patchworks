@@ -35,6 +35,7 @@ docs/guide/custom_segmentation.md), use the
 from __future__ import annotations
 
 import logging
+import threading
 from functools import partial
 from typing import Any, Callable
 
@@ -161,6 +162,7 @@ def dog_label_fn(
     sigma_units: str = "px",
     connectivity: int = 1,
     intensity_range: "tuple[float, float] | None" = None,
+    low_threshold: "float | None" = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Return a ready-to-use DoG labeler for `tile_process`.
 
@@ -218,6 +220,13 @@ def dog_label_fn(
         every tile. Without it a threshold such as 0.02 is in raw counts,
         which on a 16-bit image keeps nearly every voxel brighter than its
         surroundings and joins them into a few huge objects.
+    low_threshold : float, optional
+        Hysteresis: an object is every connected voxel above
+        *low_threshold*, provided one of them is above *threshold*. A cilium
+        keeps its dim end without dim specks being kept too. Same units as
+        *threshold*, and not above it. `None` (default): *threshold* alone.
+        The part of an object reaching into a tile without its bright voxels
+        is dropped there, so `overlap` should cover the length of a dim end.
 
     Returns
     -------
@@ -227,6 +236,11 @@ def dog_label_fn(
     if connectivity not in (1, 2, 3):
         raise ValueError(
             f"connectivity must be 1, 2 or 3, got {connectivity!r}"
+        )
+    if low_threshold is not None and low_threshold > threshold:
+        raise ValueError(
+            f"low_threshold ({low_threshold:g}) must not be above threshold "
+            f"({threshold:g}): it extends what threshold finds"
         )
     if sigma_units not in ("px", "um"):
         raise ValueError(
@@ -263,6 +277,7 @@ def dog_label_fn(
         "low_sigma": low_sigma,
         "high_sigma": high_sigma,
         "threshold": threshold,
+        "low_threshold": low_threshold,
         "use_gpu": use_gpu,
         "decon_kwargs": decon_kwargs,
         "connectivity": connectivity,
@@ -319,10 +334,11 @@ _RUN_KEYS = (
 )
 # Per process: cudaDecon keeps one global context, so one cached state.
 _decon_state: dict[str, Any] = {}
+_decon_lock = threading.Lock()
 
 
-def _drop_decon_state() -> None:
-    """Release cudaDecon's context and forget the cache (OOM, process end)."""
+def _drop_decon_state_unlocked() -> None:
+    """Release cudaDecon's state without acquiring `_decon_lock`."""
     if _decon_state.get("ctx_key") is not None:
         try:
             import pycudadecon
@@ -336,6 +352,12 @@ def _drop_decon_state() -> None:
         import shutil
 
         shutil.rmtree(otf_dir, ignore_errors=True)
+
+
+def _drop_decon_state() -> None:
+    """Release cudaDecon's context and forget the cache (OOM, process end)."""
+    with _decon_lock:
+        _drop_decon_state_unlocked()
 
 
 # cudaDecon's C functions take these as integers; a config or form gives
@@ -393,34 +415,36 @@ def _cached_decon(img: np.ndarray, kwargs: dict[str, Any]) -> np.ndarray:
     known = {"psf", *_OTF_KEYS, *_INIT_KEYS, *_RUN_KEYS}
     psf = kwargs.get("psf")
     if not isinstance(psf, (str, os.PathLike)) or set(kwargs) - known:
-        return pycudadecon.decon(images=img, **kwargs)
+        with _decon_lock:
+            return pycudadecon.decon(images=img, **kwargs)
 
     otf_kw = {k: kwargs[k] for k in _OTF_KEYS if k in kwargs}
     otf_key = (str(psf), repr(sorted(otf_kw.items())))
-    if _decon_state.get("otf_key") != otf_key:
-        import tempfile
-
-        _drop_decon_state()
-        otf_dir = tempfile.mkdtemp(prefix="pws_otf_")
-        path = os.path.join(otf_dir, "otf.tif")
-        pycudadecon.make_otf(str(psf), path, **otf_kw)
-        _decon_state.update(otf_key=otf_key, otf_path=path, otf_dir=otf_dir)
-        if not _decon_state.get("atexit"):
-            import atexit
-
-            atexit.register(_drop_decon_state)
-            _decon_state["atexit"] = True
-
     init_kw = {k: kwargs[k] for k in _INIT_KEYS if k in kwargs}
     ctx_key = (tuple(img.shape), otf_key, repr(sorted(init_kw.items())))
-    if _decon_state.get("ctx_key") != ctx_key:
-        if _decon_state.get("ctx_key") is not None:
-            pycudadecon.rl_cleanup()
-        pycudadecon.rl_init(img.shape, _decon_state["otf_path"], **init_kw)
-        _decon_state["ctx_key"] = ctx_key
-    return pycudadecon.rl_decon(
-        img, **{k: kwargs[k] for k in _RUN_KEYS if k in kwargs}
-    )
+    with _decon_lock:
+        if _decon_state.get("otf_key") != otf_key:
+            import tempfile
+
+            _drop_decon_state_unlocked()
+            otf_dir = tempfile.mkdtemp(prefix="pws_otf_")
+            path = os.path.join(otf_dir, "otf.tif")
+            pycudadecon.make_otf(str(psf), path, **otf_kw)
+            _decon_state.update(otf_key=otf_key, otf_path=path, otf_dir=otf_dir)
+            if not _decon_state.get("atexit"):
+                import atexit
+
+                atexit.register(_drop_decon_state)
+                _decon_state["atexit"] = True
+
+        if _decon_state.get("ctx_key") != ctx_key:
+            if _decon_state.get("ctx_key") is not None:
+                pycudadecon.rl_cleanup()
+            pycudadecon.rl_init(img.shape, _decon_state["otf_path"], **init_kw)
+            _decon_state["ctx_key"] = ctx_key
+        return pycudadecon.rl_decon(
+            img, **{k: kwargs[k] for k in _RUN_KEYS if k in kwargs}
+        )
 
 
 def _axial_fwhm_um(wavelength_nm: float, na: float, n: float) -> float:
@@ -472,6 +496,8 @@ def _resolve_dup_rev_z(
     """
     if kwargs.get("dup_rev_z") != "auto":
         return kwargs
+    if len(shape) < 3:
+        return {**kwargs, "dup_rev_z": False}
     fwhm = _axial_fwhm_um(
         float(kwargs.get("wavelength", 520)),
         float(kwargs.get("na", 1.25)),
@@ -480,14 +506,17 @@ def _resolve_dup_rev_z(
     depth = shape[0] * float(kwargs.get("dzdata", 0.5))
     on = depth < 4 * fwhm
     key = (tuple(shape), on)
-    if _decon_state.get("dup_logged") != key:
-        logger.info(
-            "dup_rev_z auto: tile depth %.2f um vs axial FWHM %.2f um -> %s",
-            depth,
-            fwhm,
-            "mirroring in z (tile too shallow for the PSF)" if on else "off",
-        )
-        _decon_state["dup_logged"] = key
+    with _decon_lock:
+        if _decon_state.get("dup_logged") != key:
+            logger.info(
+                "dup_rev_z auto: tile depth %.2f um vs axial FWHM %.2f um -> %s",
+                depth,
+                fwhm,
+                "mirroring in z (tile too shallow for the PSF)"
+                if on
+                else "off",
+            )
+            _decon_state["dup_logged"] = key
     return {**kwargs, "dup_rev_z": on}
 
 
@@ -510,9 +539,9 @@ def _physical_sigma(
     """
     axes = "zyx"
     values = (
-        (float(sigma),) * 3
-        if np.isscalar(sigma)
-        else tuple(float(v) for v in sigma)
+        tuple(float(v) for v in sigma)
+        if isinstance(sigma, (tuple, list))
+        else (float(sigma),) * 3
     )
     names = axes[-len(values) :]
     return tuple(
@@ -715,7 +744,8 @@ def _segment_once(
     dog_dict : dict
         The settings :func:`dog_fn` built: `decon_kwargs` (None: no
         deconvolution), `low_sigma` and `high_sigma` in pixels,
-        `threshold` and its `scale`, and `connectivity`.
+        `threshold`, `low_threshold` (None: no hysteresis) and their
+        `scale`, and `connectivity`.
     use_gpu : bool
         Filter and label on the GPU with cupy.
 
@@ -759,16 +789,29 @@ def _segment_once(
         )
         dog_image = low_blur - high_blur
         low_blur = high_blur = None  # peak is here; drop what's already used
-        mask = dog_image > dog_dict["threshold"] * dog_dict.get("scale", 1.0)
-        dog_image = None
-        _warn_if_dense(mask)
+        scale = dog_dict.get("scale", 1.0)
+        high = dog_dict["threshold"] * scale
+        low = dog_dict.get("low_threshold")
+        mask = dog_image > (high if low is None else low * scale)
+        if low is None:
+            dog_image = None
+            _warn_if_dense(mask)
         # Up to the tile's own dimensions (a 2-D tile caps at 2).
         conn = min(int(dog_dict.get("connectivity", 1)), mask.ndim)
         structure = generate_binary_structure(mask.ndim, conn)
         if use_gpu:
             structure = cp.asarray(structure)
-        labels, _ = label(mask, structure=structure)
+        labels, n = label(mask, structure=structure)
         mask = None
+        if low is not None:
+            # Hysteresis: only the objects with a voxel above `threshold`,
+            # numbered 1..N again.
+            xp = cp if use_gpu else np
+            keep = xp.zeros(int(n) + 1, dtype="int32")
+            keep[labels[dog_image > high]] = 1
+            dog_image = None
+            labels = (xp.cumsum(keep) * keep)[labels]
+            _warn_if_dense(labels > 0)
         labels = labels.astype("int32")
         out = cp.asnumpy(labels) if use_gpu else labels
     finally:

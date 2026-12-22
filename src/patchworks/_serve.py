@@ -25,6 +25,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Union
 
+from ._meshes import Meshes, can_mesh
+
 logger = logging.getLogger(__name__)
 
 NEUROGLANCER = "https://neuroglancer-demo.appspot.com/"
@@ -289,6 +291,10 @@ def _real_chunks(doc: dict) -> list[int]:
 PROPERTIES_DIR = ".properties"
 
 
+#: Where `serve` offers the objects' 3-D surfaces, likewise.
+MESHES_DIR = ".meshes"
+
+
 class _Properties:
     """The label images' per-object values, as Neuroglancer reads them.
 
@@ -320,6 +326,15 @@ class _Properties:
         bytes or None
             JSON; None without a current table.
         """
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return None
+        labels_dir = Path(self.store, "labels").resolve()
+        try:
+            candidate = (labels_dir / name).resolve()
+        except OSError:
+            return None
+        if candidate.parent != labels_dir or not candidate.is_dir():
+            return None
         with self._lock:
             if name not in self._info:
                 from ._properties import (
@@ -388,6 +403,8 @@ class _Handler(SimpleHTTPRequestHandler):
     rechunked: _Rechunked | None = None
     #: The label images' per-object values for Neuroglancer; None for none.
     properties: _Properties | None = None
+    #: The objects' 3-D surfaces, made on request; None for none.
+    meshes: Meshes | None = None
 
     def end_headers(self) -> None:
         """Add the CORS and range headers to every response."""
@@ -430,8 +447,13 @@ class _Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(path.split("?", 1)[0])
         # Already decoded: quote again for the parent, which decodes.
         stripped = "/" + path[len(f"/{self.token}/") :]
-        real = super().translate_path(urllib.parse.quote(stripped))
-        inside = os.path.join(self.directory, self.store_name) + os.sep
+        real = os.path.realpath(
+            super().translate_path(urllib.parse.quote(stripped))
+        )
+        inside = (
+            os.path.realpath(os.path.join(self.directory, self.store_name))
+            + os.sep
+        )
         if not path.startswith(prefix) or not real.startswith(inside):
             # Somewhere that is not a file: a 404, whatever it asks for.
             return os.path.join(self.directory, f".{self.token}", "missing")
@@ -481,12 +503,13 @@ class _Handler(SimpleHTTPRequestHandler):
         self.close_connection = True
         self.end_headers()
         try:
-            while True:
-                block = resp.read1(65536)
-                if not block:
-                    break
-                self.wfile.write(block)
-                self.wfile.flush()
+            if self.command != "HEAD":
+                while True:
+                    block = resp.read1(65536)
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    self.wfile.flush()
         except OSError:
             pass  # the browser went away
         finally:
@@ -497,13 +520,30 @@ class _Handler(SimpleHTTPRequestHandler):
         answer."""
         if self._to_viewer():
             return self._proxy()
-        if self._properties() or self._rechunked():
+        if self._properties() or self._meshes() or self._rechunked():
             return None
         return super().do_GET()
 
-    def _properties(self) -> bool:
+    def do_HEAD(self) -> None:  # noqa: N802
+        """Headers for a file, a small chunk, properties, or the viewer."""
+        if self._to_viewer():
+            return self._proxy()
+        if (
+            self._properties(send_body=False)
+            or self._meshes(send_body=False)
+            or self._rechunked(send_body=False)
+        ):
+            return None
+        return super().do_HEAD()
+
+    def _properties(self, *, send_body: bool = True) -> bool:
         """Answer a label image's per-object values,
         `/<token>/<store>/.properties/<name>/info`.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
 
         Returns
         -------
@@ -517,7 +557,11 @@ class _Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split("?", 1)[0])
         if not (path.startswith(prefix) and path.endswith("/info")):
             return False
-        body = self.properties.info(path[len(prefix) : -len("/info")])
+        name = path[len(prefix) : -len("/info")]
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return True
+        body = self.properties.info(name)
         if body is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return True
@@ -525,12 +569,55 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
         return True
 
-    def _rechunked(self) -> bool:
+    def _meshes(self, *, send_body: bool = True) -> bool:
+        """Answer an object's 3-D surface, below
+        `/<token>/<store>/.meshes/<name>/`.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
+
+        Returns
+        -------
+        bool
+            Whether the path was one; an object without a surface gets 404.
+        """
+        if self.meshes is None:
+            return False
+        prefix = f"/{self.token}/{self.store_name}/{MESHES_DIR}/"
+        path = urllib.parse.unquote(self.path.split("?", 1)[0])
+        if not path.startswith(prefix):
+            return False
+        try:
+            found = self.meshes.answer(path[len(prefix) :])
+        except Exception as exc:  # one object's: the viewer goes on
+            logger.warning("no surface for %s: %s", path[len(prefix) :], exc)
+            found = None
+        if found is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return True
+        body, ctype = found
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+        return True
+
+    def _rechunked(self, *, send_body: bool = True) -> bool:
         """Answer from :attr:`rechunked` when the path is an array's
         metadata or one of its chunks.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
 
         Returns
         -------
@@ -563,7 +650,8 @@ class _Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
         return True
 
     def do_POST(self) -> None:  # noqa: N802
@@ -695,7 +783,8 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
     -------
     dict
         The state: `dimensions` (x, y, z with the voxel size),
-        `crossSectionScale` (the whole plane in view),
+        `crossSectionScale` and `projectionScale` (the whole plane in
+        view), `position` (the middle),
         `displayDimensions`, `layers` and `layout`.
     """
     from .plugins.napari import _inner_label_names, _store_axes
@@ -754,6 +843,8 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
                 labels,
                 f"precomputed://{base_url}/{PROPERTIES_DIR}/{quoted}",
             ]
+            if can_mesh(store, name):
+                labels.append(f"precomputed://{base_url}/{MESHES_DIR}/{quoted}")
         layers.append(
             {
                 "type": "segmentation",
@@ -789,9 +880,21 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
         if extent and smallest
         else {}
     )
+    # In the middle, said outright: left to Neuroglancer it depends on which
+    # source answers first, and the surfaces have no bounds to centre on.
+    middle = (
+        {
+            "position": [sizes[a] / 2 for a in shown],
+            # The 3-D panel's field of view, in the same unit as above
+            "projectionScale": 1.2 * extent / smallest,
+        }
+        if fit
+        else {}
+    )
     return {
         "dimensions": dimensions,
         **fit,
+        **middle,
         "displayDimensions": shown,
         "layers": layers,
         "layout": "xy",
@@ -835,7 +938,7 @@ def _contrast(coarse, axes: str, channel: int) -> tuple[float, float]:
     if not values.size:
         return 0.0, 1.0
     lo, hi = (float(v) for v in np.percentile(values, [1, 99.9]))
-    return lo, max(hi, lo + 1)
+    return lo, hi if hi > lo else lo + 1.0
 
 
 def start_viewer(state: dict) -> tuple[str, str] | None:
@@ -961,6 +1064,7 @@ def serve(
                 "store_name": store.name,
                 "rechunked": _Rechunked(store),
                 "properties": _Properties(store),
+                "meshes": Meshes(store),
             },
         ),
         directory=str(store.parent),
@@ -1008,7 +1112,9 @@ def serve(
     print(f"   {viewer if own is not None else neuroglancer_link(state)}")
     print(
         "\n   Each channel is a layer (the first shown); the label images "
-        "are segmentation layers, switched off: tick them in the layer list.",
+        "are segmentation layers, switched off: tick them in the layer list. "
+        "For 3-D, choose the 4-panel layout (top right) and double-click "
+        "objects.",
         flush=True,
     )
     try:

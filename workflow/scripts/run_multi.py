@@ -454,6 +454,87 @@ def _bundle_cmd(
     return cmd + inner
 
 
+def _finish_cmd(
+    work_dir: str, image_store: str, workflow_dir: Path, relate: dict | None
+) -> list[str]:
+    """The command running `finish.py` on the finished store.
+
+    Parameters
+    ----------
+    work_dir : str
+        The run's work_dir.
+    image_store : str
+        Its `image.zarr`.
+    workflow_dir : Path
+        The workflow folder.
+    relate : dict or None
+        The relate jobs' settings, for the partition, QOS and memory of a job
+        of its own; None to run it here.
+
+    Returns
+    -------
+    list of str
+    """
+    inner = [
+        sys.executable,
+        str(workflow_dir / "scripts" / "finish.py"),
+        "--work-dir",
+        str(Path(work_dir).resolve()),
+        "--image-store",
+        str(Path(image_store).resolve()),
+    ]
+    if relate is None:
+        return inner
+    cmd = ["srun", "--partition", relate["partition"]]
+    if relate["qos"]:
+        cmd += ["--qos", relate["qos"]]
+    return [
+        *cmd,
+        "--mem",
+        relate["mem"],
+        "--cpus-per-task",
+        "2",
+        "--time",
+        str(min(60, int(relate["time"]))),
+        "--job-name",
+        slurm_jobname_prefix("report"),
+        *inner,
+    ]
+
+
+def _run_finish(
+    work_dir: str, image_store: str, workflow_dir: Path, relate: dict | None
+) -> None:
+    """Write the objects' values, check the store and write the report.
+
+    Never fails the run: its results are all on disk by then.
+
+    Parameters
+    ----------
+    work_dir : str
+        The run's work_dir.
+    image_store : str
+        Its `image.zarr`.
+    workflow_dir : Path
+        The workflow folder.
+    relate : dict or None
+        As :func:`_finish_cmd`'s.
+    """
+    cmd = _finish_cmd(work_dir, image_store, workflow_dir, relate)
+    print(f"[run_multi] $ {' '.join(cmd)}", flush=True)
+    code = subprocess.run(cmd, cwd=workflow_dir).returncode
+    print(
+        "[run_multi] report: "
+        + (
+            f"ok, {Path(work_dir) / 'report.html'}"
+            if not code
+            else f"see {Path(work_dir) / 'logs' / 'finish.log'} (exit {code}); "
+            "the results themselves are complete"
+        ),
+        flush=True,
+    )
+
+
 def _run_bundle(
     image_store: str, workflow_dir: Path, bundle: dict, profile: bool
 ) -> int:
@@ -1364,6 +1445,50 @@ def relation_dependencies(
     return deps
 
 
+def order_relations(relations: list[dict], deps: dict[int, int]) -> list[dict]:
+    """Order *relations* topologically so every dependency runs first.
+
+    Preserves the input order among relations whose prerequisites have
+    already been scheduled, supporting multi-hop chains (`a -> b -> c`).
+
+    Parameters
+    ----------
+    relations : list of dict
+        Relation entries.
+    deps : dict of int to int
+        `{i: j}` meaning relation *i* depends on relation *j*.
+
+    Returns
+    -------
+    list of dict
+        Reordered relation entries.
+
+    Raises
+    ------
+    ValueError
+        If *deps* contains a cycle.
+    """
+    n = len(relations)
+    ordered: list[dict] = []
+    done: set[int] = set()
+    remaining = list(range(n))
+    while remaining:
+        progressed = False
+        next_remaining: list[int] = []
+        for i in remaining:
+            dep = deps.get(i)
+            if dep is None or dep in done:
+                ordered.append(relations[i])
+                done.add(i)
+                progressed = True
+            else:
+                next_remaining.append(i)
+        if not progressed:
+            raise ValueError(f"cyclic relation dependencies: {deps}")
+        remaining = next_remaining
+    return ordered
+
+
 #: Marks the run_multi driving a work_dir: {"host", "pid", "started",
 #: "config"}, and "slurm_job" when it runs in one (the launcher's controller).
 DRIVER_FILE = ".run_multi.pid"
@@ -1538,6 +1663,93 @@ def _driver_alive(pid: int) -> bool:
     return any(Path(a).name == "run_multi.py" for a in args)
 
 
+def _place_marker(marker: Path, payload: str) -> bool:
+    """Create the driver's marker, whole, unless there is one.
+
+    Written aside and hard-linked into place: the link fails when the marker
+    exists, on NFS and GPFS too, and no other driver can ever read a marker
+    that is there but not written yet (and take it for a dead driver's).
+
+    Parameters
+    ----------
+    marker : Path
+        The marker.
+    payload : str
+        Its content.
+
+    Returns
+    -------
+    bool
+        False when another driver's marker is there.
+    """
+    import uuid
+
+    tmp = marker.with_name(f"{marker.name}.{uuid.uuid4().hex}.tmp")
+    tmp.write_text(payload)
+    try:
+        os.link(tmp, marker)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        # A filesystem without hard links: exclusive creation, the best left
+        try:
+            with open(marker, "x") as handle:
+                handle.write(payload)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _take_over_marker(marker: Path, dead: str, payload: str) -> bool:
+    """Replace a dead driver's marker, unless another driver just did.
+
+    One driver at a time may do it (a claim file beside the marker), and
+    only while the marker is still the dead one: a rival that read the dead
+    marker too finds the claim, or the winner's marker, and gives up. A
+    claim older than a minute was left by a driver killed in between.
+
+    Parameters
+    ----------
+    marker : Path
+        The marker.
+    dead : str
+        The dead driver's content, as read when it was judged dead.
+    payload : str
+        This driver's.
+
+    Returns
+    -------
+    bool
+        False when another driver has the work_dir now.
+    """
+    import time
+
+    claim = marker.with_name(f"{marker.name}.claim")
+    try:
+        if time.time() - claim.stat().st_mtime > 60:
+            claim.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    if not _place_marker(claim, payload):
+        return False
+    try:
+        try:
+            now = marker.read_text()
+        except FileNotFoundError:
+            return _place_marker(marker, payload)
+        if now != dead:
+            return False
+        tmp = marker.with_name(f"{marker.name}.{os.getpid()}.new")
+        tmp.write_text(payload)
+        os.replace(tmp, marker)
+        return True
+    finally:
+        claim.unlink(missing_ok=True)
+
+
 def claim_driver(work_dir: str | Path, config: Path) -> Path:
     """Make this the only run_multi driving *work_dir*, or exit saying who is.
 
@@ -1565,10 +1777,25 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
 
     marker = Path(work_dir) / DRIVER_FILE
     host, me = socket.gethostname(), os.getpid()
-    if marker.exists():
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "host": host,
+            "pid": me,
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "config": str(config),
+            **({"slurm_job": job} if (job := _own_job()) else {}),
+        }
+    )
+
+    if not _place_marker(marker, payload):
         try:
-            other = json.loads(marker.read_text())
-        except (OSError, ValueError):
+            found = marker.read_text()
+        except OSError:
+            found = ""
+        try:
+            other = json.loads(found)
+        except ValueError:
             other = {}
         pid, where = other.get("pid"), other.get("host")
         if pid and pid != me and where == host and _driver_alive(int(pid)):
@@ -1633,23 +1860,17 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
                 "cancel it; if not, delete "
                 f"{marker} and start again."
             )
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(
-        json.dumps(
-            {
-                "host": host,
-                "pid": me,
-                "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "config": str(config),
-                **({"slurm_job": job} if (job := _own_job()) else {}),
-            }
-        )
-    )
+        if not _take_over_marker(marker, found, payload):
+            sys.exit(
+                "[run_multi] ERROR: another run_multi started at the same "
+                f"time and is now driving {work_dir}"
+            )
 
     def _release():
         """Remove the marker at exit, if it is still this driver's."""
         try:
-            if json.loads(marker.read_text()).get("pid") == me:
+            data = json.loads(marker.read_text())
+            if data.get("pid") == me and data.get("host") == host:
                 marker.unlink()
         except (OSError, ValueError):
             pass
@@ -2283,6 +2504,12 @@ def main() -> None:
         # Not bundled with relations missing: it would look complete.
         if skipped:
             sys.exit(1)
+        _run_finish(
+            work_dir,
+            image_store,
+            workflow_dir,
+            relate if args.profile else None,
+        )
         sys.exit(_run_bundle(image_store, workflow_dir, bundle, args.profile))
 
     if not relations:
@@ -2365,7 +2592,7 @@ def main() -> None:
     run_relations(
         work_dir,
         image_store,
-        sorted(relations, key=lambda r: relations.index(r) in waiting),
+        order_relations(relations, waiting),
     )
     _finish()
 
