@@ -3574,7 +3574,7 @@ def _to_dask(
         )
     if path.endswith(".zarr"):
         arr = load_ome_zarr(source, channel=None)
-        ax = axes or _default_axes(arr.ndim)
+        ax = axes or _named_axes(path, arr.ndim) or _default_axes(arr.ndim)
         return arr, ax, _read_zarr_calibration(source, ax)
     if path.lower().endswith(".ims"):
         arr, detected, ps = _open_imaris(path)
@@ -3582,6 +3582,30 @@ def _to_dask(
 
     arr, detected, ps = _open_bioio(path, scene)
     return arr, axes or detected, ps
+
+
+def _named_axes(path: str, ndim: int) -> str:
+    """The axes an OME-Zarr image names in its metadata.
+
+    Parameters
+    ----------
+    path : str
+        The store.
+    ndim : int
+        The array's number of dimensions.
+
+    Returns
+    -------
+    str
+        E.g. `"tzyx"`; empty when it names none, or not one letter each.
+    """
+    try:
+        ms = read_ngff_attr(open_group_any(path).attrs, "multiscales")[0]
+        names = [a["name"].lower() for a in ms["axes"]]
+    except Exception:  # noqa: BLE001 - no OME metadata: guessed instead
+        return ""
+    axes = "".join(names)
+    return axes if len(names) == len(axes) == ndim else ""
 
 
 def to_ome_zarr(
