@@ -3044,3 +3044,126 @@ def test_the_report_step_is_shown():
         assert core._run_multi_step(steps, f"[run_multi] report: {outcome}")
         assert step["state"] == state
     assert re.search(core.STEPS_FILTER.replace("\\s", " "), line)
+
+
+def test_the_images_of_a_batch_as_typed():
+    text = "# mine\nday 3 = /d/a b/*.czi\n\n/d/x=1.tif\n"
+    images = [
+        {"input": "/d/a b/*.czi", "group": "day 3"},
+        {"input": "/d/x=1.tif"},
+    ]
+    assert core.parse_images(text) == images
+    batch = core.build_batch("/w/multi.yaml", text, "/out", series=True)
+    assert batch["images"][1] == {"input": "/d/x=1.tif", "timepoints": "all"}
+    assert core.batch_problems(batch) == []
+    wrong = core.batch_problems(core.build_batch("/w/m.yaml", "x.tif", "out"))
+    assert len(wrong) == 2 and "full path" in wrong[0]
+    assert core.batch_problems(core.build_batch("/w/m.yaml", "", "/out"))
+    assert core.batch_command("/w/b.yaml", core.DRY_RUN).endswith("-n")
+
+
+def test_app_runs_many_images_with_the_same_settings():
+    pytest.importorskip("paramiko")
+    import yaml
+
+    profile = (ROOT / "workflow/profile/slurm/config.yaml").read_bytes()
+    ssh = _FakeSSH(
+        {"sbatch": "123\n", "#partitions": CLUSTER},
+        files={f"{WF}/profile/slurm/config.yaml": profile},
+    )
+    at = _app(ssh, input="/home/u/data/scan.czi", work_dir="/scratch/run")
+    at.run()
+    next(r for r in at.radio if r.label == "run mode").set_value(
+        core.SLURM_JOB
+    ).run()
+    next(
+        b for b in at.button_group if b.proto.label == "what to run"
+    ).set_value("Many images").run()
+    assert not at.exception
+    assert at.text_area(key="batch_images").value == "/home/u/data/scan.czi"
+    launch = next(b for b in at.button if b.label == "Launch")
+    at.text_area(key="batch_images").set_value("scan.czi").run()
+    launch = next(b for b in at.button if b.label == "Launch")
+    assert launch.disabled
+    assert any("full path" in w.value for w in at.warning)
+    at.text_area(key="batch_images").set_value(
+        "ctrl = /d/c*.czi\ndrug = /d/d*.czi"
+    ).run()
+    next(b for b in at.button if b.label == "Launch").click().run()
+    assert not at.exception
+    record = json.loads(ssh.files[f"{WF}/{core.REGISTRY}"].decode())
+    assert record["kind"] == "batch" and record["work_dir"] == (
+        "/scratch/run_batch"
+    )
+    batch = yaml.safe_load(ssh.files[record["config"]])
+    assert batch["config"] in ssh.files  # the settings went up with it
+    assert [i["group"] for i in batch["images"]] == ["ctrl", "drug"]
+    assert f"scripts/batch.py {record['config']}" in record["inner"]
+
+
+def test_jobs_tab_shows_a_line_per_image_and_one_in_detail():
+    pytest.importorskip("paramiko")
+
+    def image(name, state, error=""):
+        return {
+            "name": name,
+            "group": "ctrl",
+            "work_dir": f"/s/b/{name}",
+            "state": state,
+            "stage": "segmenting 3/9 tiles",
+            "objects": {"cells": 12 if state == "done" else None},
+            "error": error,
+        }
+
+    status = {
+        "output": "/s/b",
+        "images": [
+            image("a", "done"),
+            image("b", "failed", "convert: out of memory"),
+            image("c", "running"),
+            image("d", "waiting"),
+        ],
+        "compare": None,
+    }
+    seg = {
+        "label_name": "cells",
+        "converted": True,
+        "batches": 1,
+        "batches_done": 1,
+        "tiles": 1,
+        "tiles_done": 1,
+        "merged": True,
+        "objects": 12,
+        "seams": None,
+        "snakemake": None,
+        "stage": "done",
+    }
+    one = {"work_dir": "/s/b/a", "segmentations": [seg], "failures": []}
+    job = _job(kind="batch", config=f"{WF}/config/x/batch.yaml")
+    ssh = _FakeSSH(
+        {
+            "scripts/batch.py": json.dumps(status),
+            "scripts/status.py": json.dumps(one),
+            "squeue": "RUNNING",
+        },
+        files={f"{WF}/{core.REGISTRY}": core.registry_line(job).encode()},
+    )
+    at = _app(ssh)
+    at.run()
+    assert not at.exception
+    table = next(d.value for d in at.dataframe if "state" in d.value.columns)
+    assert table["state"].tolist() == ["done", "failed", "running", "waiting"]
+    assert table[""].tolist()[:3] == [
+        "",
+        "convert: out of memory",
+        "segmenting 3/9 tiles",
+    ]
+    assert not any("scripts/status.py" in c for c in ssh.commands)
+    pick = next(s for s in at.selectbox if s.label == "look at one image")
+    assert pick.options == ["a", "b", "c"]
+    pick.set_value("a").run()
+    assert not at.exception
+    assert any(
+        "scripts/status.py /s/b/a/config/multi.yaml" in c for c in ssh.commands
+    )
+    assert any("napari /s/b/a/image.zarr" in c.value for c in at.code)
