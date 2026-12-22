@@ -26,8 +26,8 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "workflow" / "scripts"
 def store(tmp_path):
     from patchworks._review import write_rules
 
-    (tmp_path / "run <1>").mkdir()
-    path = polarity_scene(tmp_path / "run <1>" / "image.zarr")
+    (tmp_path / "run & 1").mkdir()
+    path = polarity_scene(tmp_path / "run & 1" / "image.zarr")
     write_rules(path, {"position": RULE})
     return path
 
@@ -58,7 +58,7 @@ def test_the_page_holds_every_result(store, capsys):
     assert "Position in the parent" in page and "apical: 1" in page
     assert "the tiling shows" in page and "no visible seam" in page
     # Self-contained, and a folder's name is text, not markup
-    assert "run &lt;1&gt;" in page and "run <1>" not in page
+    assert "run &amp; 1" in page and "run & 1" not in page
     assert not re.search(r'(src|href)="(?!data:)', page)
 
 
