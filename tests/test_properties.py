@@ -115,6 +115,7 @@ def test_neuroglancer_reads_them_through_serve(store):
     assert cilia["source"] == [
         "zarr3://http://localhost:1/tok/p.zarr/labels/cilia_labels",
         "precomputed://http://localhost:1/tok/p.zarr/.properties/cilia_labels",
+        "precomputed://http://localhost:1/tok/p.zarr/.meshes/cilia_labels",
     ]
 
     base = _serving(store)

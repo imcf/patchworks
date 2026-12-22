@@ -1715,6 +1715,7 @@ def test_main_runs_with_an_explicit_tile_shape_seeds_first(
     log = []
     monkeypatch.setattr(run_multi, "_run", lambda cmd, wd, **k: 0)  # convert
     monkeypatch.setattr(run_multi, "_run_bundle", lambda *a: 0)
+    monkeypatch.setattr(run_multi, "_run_finish", lambda *a: None)
 
     envs = []
 
@@ -1793,6 +1794,7 @@ def test_config_option_resolves_from_where_pixi_runs(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(run_multi, "_run", lambda cmd, wd, **k: 0)
     monkeypatch.setattr(run_multi, "_run_bundle", lambda *a: 0)
+    monkeypatch.setattr(run_multi, "_run_finish", lambda *a: None)
     monkeypatch.setattr(
         run_multi.subprocess,
         "Popen",

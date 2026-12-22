@@ -117,7 +117,13 @@ that opens Neuroglancer with each channel as a layer (named, coloured, the
 first shown) and every label image as a segmentation layer: click an object
 for its id, show only the ones selected. Every URL holds a random token, and
 only the store is served, read-only. Serve the unzipped `image.zarr`, not
-the bundle. No 3-D meshes: objects are shown in cross-section.
+the bundle.
+
+Objects in 3-D: switch to the four-panel (or 3D) layout and double-click
+objects, or tick them in the *Seg.* tab. Each one's surface is made when it
+is asked for, from its box in the object table, so nothing is computed
+beforehand or added to the store. It needs an object table, a voxel size and
+more than one plane; a very large object is taken from a coarser level.
 
 A label image with an object table shows each object's values beside its id
 in the layer's *Seg.* tab: volume, length, the object it sits in, its

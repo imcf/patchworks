@@ -542,3 +542,11 @@ def test_head_properties_rechunked_symlink_and_float_contrast(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_it_opens_in_the_middle(store):
+    """Said outright: objects' surfaces have no bounds to centre on, and
+    the view opened at the corner when theirs was read first."""
+    state = neuroglancer_state(store, "http://h/t/image.zarr")
+    assert state["position"] == [16, 16, 2]
+    assert state["projectionScale"] > 0

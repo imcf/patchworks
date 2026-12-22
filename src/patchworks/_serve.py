@@ -25,6 +25,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Union
 
+from ._meshes import Meshes, can_mesh
+
 logger = logging.getLogger(__name__)
 
 NEUROGLANCER = "https://neuroglancer-demo.appspot.com/"
@@ -289,6 +291,10 @@ def _real_chunks(doc: dict) -> list[int]:
 PROPERTIES_DIR = ".properties"
 
 
+#: Where `serve` offers the objects' 3-D surfaces, likewise.
+MESHES_DIR = ".meshes"
+
+
 class _Properties:
     """The label images' per-object values, as Neuroglancer reads them.
 
@@ -397,6 +403,8 @@ class _Handler(SimpleHTTPRequestHandler):
     rechunked: _Rechunked | None = None
     #: The label images' per-object values for Neuroglancer; None for none.
     properties: _Properties | None = None
+    #: The objects' 3-D surfaces, made on request; None for none.
+    meshes: Meshes | None = None
 
     def end_headers(self) -> None:
         """Add the CORS and range headers to every response."""
@@ -512,7 +520,7 @@ class _Handler(SimpleHTTPRequestHandler):
         answer."""
         if self._to_viewer():
             return self._proxy()
-        if self._properties() or self._rechunked():
+        if self._properties() or self._meshes() or self._rechunked():
             return None
         return super().do_GET()
 
@@ -520,8 +528,10 @@ class _Handler(SimpleHTTPRequestHandler):
         """Headers for a file, a small chunk, properties, or the viewer."""
         if self._to_viewer():
             return self._proxy()
-        if self._properties(send_body=False) or self._rechunked(
-            send_body=False
+        if (
+            self._properties(send_body=False)
+            or self._meshes(send_body=False)
+            or self._rechunked(send_body=False)
         ):
             return None
         return super().do_HEAD()
@@ -557,6 +567,43 @@ class _Handler(SimpleHTTPRequestHandler):
             return True
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+        return True
+
+    def _meshes(self, *, send_body: bool = True) -> bool:
+        """Answer an object's 3-D surface, below
+        `/<token>/<store>/.meshes/<name>/`.
+
+        Parameters
+        ----------
+        send_body : bool, optional
+            Write response body when True (default); False for `HEAD`.
+
+        Returns
+        -------
+        bool
+            Whether the path was one; an object without a surface gets 404.
+        """
+        if self.meshes is None:
+            return False
+        prefix = f"/{self.token}/{self.store_name}/{MESHES_DIR}/"
+        path = urllib.parse.unquote(self.path.split("?", 1)[0])
+        if not path.startswith(prefix):
+            return False
+        try:
+            found = self.meshes.answer(path[len(prefix) :])
+        except Exception as exc:  # one object's: the viewer goes on
+            logger.warning("no surface for %s: %s", path[len(prefix) :], exc)
+            found = None
+        if found is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return True
+        body, ctype = found
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if send_body:
@@ -736,7 +783,8 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
     -------
     dict
         The state: `dimensions` (x, y, z with the voxel size),
-        `crossSectionScale` (the whole plane in view),
+        `crossSectionScale` and `projectionScale` (the whole plane in
+        view), `position` (the middle),
         `displayDimensions`, `layers` and `layout`.
     """
     from .plugins.napari import _inner_label_names, _store_axes
@@ -795,6 +843,8 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
                 labels,
                 f"precomputed://{base_url}/{PROPERTIES_DIR}/{quoted}",
             ]
+            if can_mesh(store, name):
+                labels.append(f"precomputed://{base_url}/{MESHES_DIR}/{quoted}")
         layers.append(
             {
                 "type": "segmentation",
@@ -830,9 +880,21 @@ def neuroglancer_state(store: Union[str, Path], base_url: str) -> dict:
         if extent and smallest
         else {}
     )
+    # In the middle, said outright: left to Neuroglancer it depends on which
+    # source answers first, and the surfaces have no bounds to centre on.
+    middle = (
+        {
+            "position": [sizes[a] / 2 for a in shown],
+            # The 3-D panel's field of view, in the same unit as above
+            "projectionScale": 1.2 * extent / smallest,
+        }
+        if fit
+        else {}
+    )
     return {
         "dimensions": dimensions,
         **fit,
+        **middle,
         "displayDimensions": shown,
         "layers": layers,
         "layout": "xy",
@@ -1002,6 +1064,7 @@ def serve(
                 "store_name": store.name,
                 "rechunked": _Rechunked(store),
                 "properties": _Properties(store),
+                "meshes": Meshes(store),
             },
         ),
         directory=str(store.parent),
@@ -1049,7 +1112,9 @@ def serve(
     print(f"   {viewer if own is not None else neuroglancer_link(state)}")
     print(
         "\n   Each channel is a layer (the first shown); the label images "
-        "are segmentation layers, switched off: tick them in the layer list.",
+        "are segmentation layers, switched off: tick them in the layer list. "
+        "For 3-D, choose the 4-panel layout (top right) and double-click "
+        "objects.",
         flush=True,
     )
     try:
