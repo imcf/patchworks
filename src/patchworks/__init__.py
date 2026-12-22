@@ -71,6 +71,8 @@ from ._relabel import relabel_sequential_array, relabel_sequential_zarr
 from ._relations import label_relations, label_relations_many
 from ._review import Review
 from ._seams import seam_report
+from ._compare import compare_runs
+from ._tracks import track, track_objects
 from ._truth import score_crops, score_labels, write_crops
 from ._tables import (
     compute_table,
@@ -120,6 +122,9 @@ __all__ = [
     "seam_report",
     "suggest_overlap",
     "object_f1",
+    "compare_runs",
+    "track",
+    "track_objects",
     "score_crops",
     "score_labels",
     "write_crops",

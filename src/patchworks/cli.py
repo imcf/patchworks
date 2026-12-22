@@ -498,6 +498,63 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compare(args: argparse.Namespace) -> int:
+    """Run `patchworks compare`: several images on one page.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: runs, out.
+
+    Returns
+    -------
+    int
+        1 when no image could be read.
+    """
+    from ._compare import compare_runs, find_runs
+
+    page, rows = compare_runs(find_runs(args.runs), args.out)
+    print(page)
+    return 0 if rows else 1
+
+
+def _cmd_track(args: argparse.Namespace) -> int:
+    """Run `patchworks track`: follow objects through a time series.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: runs, labels, max_distance, gap, out.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._compare import find_runs
+    from ._tracks import track
+
+    runs = find_runs(args.runs)
+    if len({r["image"] for r in runs if r["timepoint"] is not None}) > 1:
+        print("these are several time series: name one", file=sys.stderr)
+        return 1
+    tracks = track(
+        [r["store"] for r in runs],
+        args.labels,
+        max_distance=args.max_distance,
+        gap=args.gap,
+    )
+    out = args.out or f"tracks_{args.labels}.csv"
+    tracks.to_csv(out, index=False)
+    n = tracks["track_id"].nunique()
+    whole = int((tracks.groupby("track_id").size() == len(runs)).sum())
+    print(
+        f"{out}: {n:,} tracks over {len(runs)} timepoints, {whole:,} of them "
+        "present throughout"
+    )
+    return 0
+
+
 def _cmd_crops(args: argparse.Namespace) -> int:
     """Run `patchworks crops`: pieces of an image to correct by hand.
 
@@ -1139,6 +1196,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-pictures", action="store_true", help="numbers and charts only"
     )
     p.set_defaults(func=_cmd_report)
+
+    p = sub.add_parser(
+        "compare",
+        help="several images on one page, grouped by condition: counts, "
+        "sizes, what sits in what",
+    )
+    p.add_argument(
+        "runs",
+        nargs="+",
+        metavar="[CONDITION=]PATH",
+        help="an image.zarr, a run's work_dir, or a folder of them",
+    )
+    p.add_argument(
+        "--out",
+        default=".",
+        metavar="FOLDER",
+        help="where compare.html and compare.csv go (default: here)",
+    )
+    p.set_defaults(func=_cmd_compare)
+
+    p = sub.add_parser(
+        "track",
+        help="follow the objects of a time series, segmented one timepoint "
+        "at a time",
+    )
+    p.add_argument(
+        "runs",
+        nargs="+",
+        help="the series' folder from a batch, or its images in order",
+    )
+    p.add_argument("--labels", required=True, help="the label image")
+    p.add_argument(
+        "--max-distance",
+        type=float,
+        metavar="UM",
+        help="farthest an object moves between two timepoints (default: "
+        "the objects' median diameter)",
+    )
+    p.add_argument(
+        "--gap",
+        type=int,
+        default=1,
+        help="timepoints an object may be missing from (default 1)",
+    )
+    p.add_argument("--out", metavar="FILE", help="default: tracks_LABELS.csv")
+    p.set_defaults(func=_cmd_track)
 
     p = sub.add_parser(
         "crops",

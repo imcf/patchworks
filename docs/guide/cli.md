@@ -40,6 +40,10 @@ patchworks review scan.zarr --expect cells:nuclei=1
 # counts, sizes, seams, what sits in what, the review, pictures
 patchworks report scan.zarr
 
+# Several images on one page, by condition; objects through a time series
+patchworks compare "day 3=/data/d3" "day 18=/data/d18" --out figures/
+patchworks track /data/results/movie --labels cells
+
 # How right is it? Crops to correct by hand, then the score against them
 patchworks crops scan.zarr cells --out truth/
 patchworks score truth/
