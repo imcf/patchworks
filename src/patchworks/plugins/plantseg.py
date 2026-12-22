@@ -679,7 +679,10 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     fit_key = (cfg["model"], cfg["model_id"], cfg["config_path"], cfg["device"])
     if fit_key in _fitting_patch:
         patch = tuple(min(p, f) for p, f in zip(patch, _fitting_patch[fit_key]))
-    initial_patch = patch
+    # Kept across the outer retries: once every size ran out of memory, a
+    # retry waits for a co-tenant to leave and tries the smallest again,
+    # rather than walking down all the sizes after each wait.
+    trying = {"patch": patch}
 
     def _predict():
         """Predict, shrinking the patch after each GPU out-of-memory.
@@ -689,7 +692,7 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
         np.ndarray
             The prediction.
         """
-        cur_patch = initial_patch
+        cur_patch = trying["patch"]
         while True:
             oom = None
             try:
@@ -733,7 +736,7 @@ def predict_boundaries(membrane: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
                 memory or "unknown",
                 smaller,
             )
-            cur_patch = smaller
+            cur_patch = trying["patch"] = smaller
 
     try:
         # The patch loop handles a GPU too small for the patch; this outer

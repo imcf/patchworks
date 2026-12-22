@@ -414,10 +414,11 @@ def test_every_tile_is_standardized_with_the_image_stats(
     assert sub.get_test_augmentations(tile)[0] == "own"
 
 
-def test_outer_retry_on_oom_triggers_and_resets_initial_patch(
+def test_outer_retry_on_oom_tries_the_smallest_patch_again(
     fake_plantseg, monkeypatch
 ):
-    """Exhausting patches raises an OOM RuntimeError recognized by is_oom and restarts at initial_patch."""
+    """Every patch size out of memory: the outer retry waits, then tries the
+    smallest again -- not every size once more after each wait."""
     from patchworks._gpu import is_oom, retry_on_oom
     from patchworks.plugins import plantseg as pl
 
@@ -450,5 +451,4 @@ def test_outer_retry_on_oom_triggers_and_resets_initial_patch(
     tile = np.random.default_rng(0).random((8, 80, 80), "float32")
     out = pl.predict_boundaries(tile, _cfg(patch=(8, 80, 80)))
     assert out.shape == tile.shape
-    # Attempt 1 tried (8, 80, 80) -> (8, 64, 64); Attempt 2 reset to (8, 80, 80)!
-    assert attempts == [(8, 80, 80), (8, 64, 64), (8, 80, 80)]
+    assert attempts == [(8, 80, 80), (8, 64, 64), (8, 64, 64)]

@@ -172,6 +172,17 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
         return partial(_threshold_label, threshold=float(threshold))
     if args.method == "cellpose":
         from .plugins.cellpose import cellpose_fn
+        from .plugins.ome_zarr import _multiscale_meta
+
+        axes = [a["name"] for a in (_multiscale_meta(args.image) or {})["axes"]]
+        if args.channel is None and "c" in axes:
+            # The tiles would hold every channel along a leading axis that
+            # Cellpose takes for z (or y), scaled by one range pooled over
+            # all of them.
+            raise SystemExit(
+                f"--method cellpose segments one channel, and {args.image} "
+                "has a channel axis: name it (--channel 0)"
+            )
 
         # One intensity range for every tile, not each tile's own percentiles
         # (which give neighbouring tiles different contrast).

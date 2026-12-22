@@ -178,3 +178,17 @@ def test_cli_expect_validation_and_cellpose_intensity_range_level(
     )
     cli._build_fn(args, None)
     assert seen_calls == [(store, None, {"level": 1})]
+
+
+def test_cellpose_refuses_every_channel_at_once(tmp_path):
+    """--channel none on a multi-channel image handed Cellpose the channels
+    as a spatial axis, scaled by one range pooled over all of them."""
+    store = to_ome_zarr(
+        np.zeros((2, 4, 16, 16), "uint16"),
+        tmp_path / "c.zarr",
+        axes="czyx",
+        n_levels=1,
+    )
+    args = ["segment", store, "--method", "cellpose", "--channel", "none"]
+    with pytest.raises(SystemExit, match="--channel 0"):
+        main([*args, "--tile-shape", "2,4,16,16"])

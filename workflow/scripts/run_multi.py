@@ -1582,6 +1582,93 @@ def _driver_alive(pid: int) -> bool:
     return any(Path(a).name == "run_multi.py" for a in args)
 
 
+def _place_marker(marker: Path, payload: str) -> bool:
+    """Create the driver's marker, whole, unless there is one.
+
+    Written aside and hard-linked into place: the link fails when the marker
+    exists, on NFS and GPFS too, and no other driver can ever read a marker
+    that is there but not written yet (and take it for a dead driver's).
+
+    Parameters
+    ----------
+    marker : Path
+        The marker.
+    payload : str
+        Its content.
+
+    Returns
+    -------
+    bool
+        False when another driver's marker is there.
+    """
+    import uuid
+
+    tmp = marker.with_name(f"{marker.name}.{uuid.uuid4().hex}.tmp")
+    tmp.write_text(payload)
+    try:
+        os.link(tmp, marker)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        # A filesystem without hard links: exclusive creation, the best left
+        try:
+            with open(marker, "x") as handle:
+                handle.write(payload)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _take_over_marker(marker: Path, dead: str, payload: str) -> bool:
+    """Replace a dead driver's marker, unless another driver just did.
+
+    One driver at a time may do it (a claim file beside the marker), and
+    only while the marker is still the dead one: a rival that read the dead
+    marker too finds the claim, or the winner's marker, and gives up. A
+    claim older than a minute was left by a driver killed in between.
+
+    Parameters
+    ----------
+    marker : Path
+        The marker.
+    dead : str
+        The dead driver's content, as read when it was judged dead.
+    payload : str
+        This driver's.
+
+    Returns
+    -------
+    bool
+        False when another driver has the work_dir now.
+    """
+    import time
+
+    claim = marker.with_name(f"{marker.name}.claim")
+    try:
+        if time.time() - claim.stat().st_mtime > 60:
+            claim.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    if not _place_marker(claim, payload):
+        return False
+    try:
+        try:
+            now = marker.read_text()
+        except FileNotFoundError:
+            return _place_marker(marker, payload)
+        if now != dead:
+            return False
+        tmp = marker.with_name(f"{marker.name}.{os.getpid()}.new")
+        tmp.write_text(payload)
+        os.replace(tmp, marker)
+        return True
+    finally:
+        claim.unlink(missing_ok=True)
+
+
 def claim_driver(work_dir: str | Path, config: Path) -> Path:
     """Make this the only run_multi driving *work_dir*, or exit saying who is.
 
@@ -1620,12 +1707,14 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
         }
     )
 
-    try:
-        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
+    if not _place_marker(marker, payload):
         try:
-            other = json.loads(marker.read_text())
-        except (OSError, ValueError):
+            found = marker.read_text()
+        except OSError:
+            found = ""
+        try:
+            other = json.loads(found)
+        except ValueError:
             other = {}
         pid, where = other.get("pid"), other.get("host")
         if pid and pid != me and where == host and _driver_alive(int(pid)):
@@ -1690,24 +1779,11 @@ def claim_driver(work_dir: str | Path, config: Path) -> Path:
                 "cancel it; if not, delete "
                 f"{marker} and start again."
             )
-        tmp = marker.with_name(f".{DRIVER_FILE}.{host}.{me}.tmp")
-        tmp.write_text(payload)
-        try:
-            os.replace(tmp, marker)
-        except OSError:
-            tmp.unlink(missing_ok=True)
-            raise
-        try:
-            winner = json.loads(marker.read_text())
-        except (OSError, ValueError):
-            winner = {}
-        if winner.get("pid") != me or winner.get("host") != host:
+        if not _take_over_marker(marker, found, payload):
             sys.exit(
-                f"[run_multi] ERROR: another run_multi raced to claim {work_dir}"
+                "[run_multi] ERROR: another run_multi started at the same "
+                f"time and is now driving {work_dir}"
             )
-    else:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(payload)
 
     def _release():
         """Remove the marker at exit, if it is still this driver's."""

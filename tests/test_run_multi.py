@@ -3440,3 +3440,48 @@ def test_claim_driver_release_checks_both_host_and_pid(tmp_path, monkeypatch):
     marker.write_text(json.dumps(mine))
     release()
     assert not marker.exists()
+
+
+def test_drivers_racing_for_a_dead_marker_leave_one(tmp_path):
+    """Many drivers taking over the same dead marker at once: exactly one
+    wins, and its marker is the one left; no scratch file stays."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import run_multi
+
+    marker = tmp_path / run_multi.DRIVER_FILE
+    for _ in range(20):
+        marker.write_text("dead")
+        with ThreadPoolExecutor(8) as pool:
+            won = list(
+                pool.map(
+                    lambda i: run_multi._take_over_marker(
+                        marker, "dead", f"driver {i}"
+                    ),
+                    range(8),
+                )
+            )
+        assert won.count(True) == 1
+        assert marker.read_text() == f"driver {won.index(True)}"
+        assert [p.name for p in tmp_path.iterdir()] == [marker.name]
+
+
+def test_a_live_drivers_marker_is_left_alone(tmp_path):
+    """The dead marker was replaced by a live driver's since it was read:
+    not taken over."""
+    import run_multi
+
+    marker = tmp_path / run_multi.DRIVER_FILE
+    marker.write_text("alive")
+    assert not run_multi._take_over_marker(marker, "dead", "mine")
+    assert marker.read_text() == "alive"
+    assert not run_multi._place_marker(marker, "mine")
+    assert marker.read_text() == "alive"
+    # A claim left by a driver killed while taking over: ignored in time
+    claim = tmp_path / f"{marker.name}.claim"
+    claim.write_text("killed")
+    marker.write_text("dead")
+    assert not run_multi._take_over_marker(marker, "dead", "mine")
+    os.utime(claim, (1, 1))
+    assert run_multi._take_over_marker(marker, "dead", "mine")
+    assert marker.read_text() == "mine" and not claim.exists()

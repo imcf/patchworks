@@ -525,9 +525,9 @@ def _physical_sigma(
     """
     axes = "zyx"
     values = (
-        (float(sigma),) * 3
-        if np.isscalar(sigma)
-        else tuple(float(v) for v in sigma)
+        tuple(float(v) for v in sigma)
+        if isinstance(sigma, (tuple, list))
+        else (float(sigma),) * 3
     )
     names = axes[-len(values) :]
     return tuple(
