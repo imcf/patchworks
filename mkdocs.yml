@@ -70,6 +70,7 @@ nav:
   - Relabelling: api/relabel.md
   - Seam report: api/seams.md
   - Object tables and review: api/review.md
+  - Accuracy: api/truth.md
   - Provenance: api/provenance.md
   - Cluster helpers: api/cluster.md
   - Plugins:

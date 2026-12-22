@@ -498,6 +498,68 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_crops(args: argparse.Namespace) -> int:
+    """Run `patchworks crops`: pieces of an image to correct by hand.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: store, labels, out, number, size, depth, channels,
+        seed.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._truth import write_crops
+
+    written = write_crops(
+        args.store,
+        args.labels,
+        args.out,
+        n=args.number,
+        size=args.size,
+        depth=args.depth,
+        channels=args.channels,
+        seed=args.seed,
+    )
+    print(
+        f"{len(written)} crops in {args.out}. Correct every *_masks.tif, then\n"
+        f"  patchworks score {args.out}\n"
+        "says how right the segmentation is"
+        + (
+            ", and\n"
+            f"  cellpose --train --use_gpu --dir {args.out} "
+            "--pretrained_model <model>\n"
+            "trains Cellpose on them."
+            if args.depth == 1
+            else "."
+        )
+    )
+    return 0
+
+
+def _cmd_score(args: argparse.Namespace) -> int:
+    """Run `patchworks score`: a segmentation against corrected crops.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed flags: crops, store, labels, iou, json.
+
+    Returns
+    -------
+    int
+        The exit status.
+    """
+    from ._truth import format_scores, score_crops
+
+    scores = score_crops(args.crops, args.store, args.labels, args.iou)
+    print(json.dumps(dict(scores)) if args.json else format_scores(scores))
+    return 0
+
+
 def _cmd_fix_metadata(args: argparse.Namespace) -> int:
     """Run `patchworks fix-metadata`: repair NGFF metadata, name channels.
 
@@ -1077,6 +1139,42 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-pictures", action="store_true", help="numbers and charts only"
     )
     p.set_defaults(func=_cmd_report)
+
+    p = sub.add_parser(
+        "crops",
+        help="pieces of the image and its labels, to correct by hand: the "
+        "truth for score, and training images for Cellpose",
+    )
+    p.add_argument("store")
+    p.add_argument("labels", help="the label image, e.g. cells")
+    p.add_argument("--out", required=True, metavar="FOLDER")
+    p.add_argument("-n", "--number", type=int, default=8)
+    p.add_argument("--size", type=int, default=512, help="pixels in y and x")
+    p.add_argument(
+        "--depth", type=int, default=1, help="planes (1: for training)"
+    )
+    p.add_argument(
+        "--channels",
+        type=int,
+        nargs="+",
+        help="default: the ones the labels were made from",
+    )
+    p.add_argument("--seed", type=int, default=0, help="other crops")
+    p.set_defaults(func=_cmd_crops)
+
+    p = sub.add_parser(
+        "score",
+        help="how right a segmentation is, against corrected crops: missed, "
+        "split, merged and invented objects",
+    )
+    p.add_argument("crops", help="a folder from `patchworks crops`, corrected")
+    p.add_argument(
+        "--store", help="another run of the same image (default: the crops')"
+    )
+    p.add_argument("--labels", help="another label image")
+    p.add_argument("--iou", type=float, default=0.5)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_score)
 
     p = sub.add_parser(
         "fix-metadata",

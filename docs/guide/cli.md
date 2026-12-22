@@ -40,6 +40,10 @@ patchworks review scan.zarr --expect cells:nuclei=1
 # counts, sizes, seams, what sits in what, the review, pictures
 patchworks report scan.zarr
 
+# How right is it? Crops to correct by hand, then the score against them
+patchworks crops scan.zarr cells --out truth/
+patchworks score truth/
+
 # Is it valid OME-Zarr, and what should be repaired? (exit status 1 on errors;
 # the spec check needs pip install "patchworks[validate]")
 patchworks validate scan.zarr
