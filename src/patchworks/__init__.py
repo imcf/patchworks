@@ -63,6 +63,7 @@ from ._postprocess import (
     absorb_fragments,
     dilate_labels,
     fill_holes,
+    join_planes,
     open_labels,
 )
 from ._intensity import intensity_range
@@ -138,6 +139,7 @@ __all__ = [
     "absorb_fragments",
     "dilate_labels",
     "fill_holes",
+    "join_planes",
     "open_labels",
     "filter_labels_by_size",
     "min_voxels_for_volume",

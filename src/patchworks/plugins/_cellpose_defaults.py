@@ -52,14 +52,15 @@ def applied_defaults(
     """What :func:`patchworks.plugins.cellpose.cellpose_fn` fills in that
     *settings* left open.
 
-    `fragments` (`"auto"` or absent: 0.1 in 3-D with a `diameter`,
-    else off: without one, a cell's size is a guess) and, in 3-D where the
-    installed Cellpose takes it, `flow3D_smooth=1`.
+    `fragments` (`"auto"` or absent: 0.1 with a `diameter`, in 3-D or when
+    `stitch_threshold` joins the planes, else off: without a diameter, a
+    cell's size is a guess) and, in 3-D where the installed Cellpose takes
+    it, `flow3D_smooth=1`.
 
     Parameters
     ----------
     do_3D : bool
-        Whether Cellpose runs in 3-D: both defaults are 3-D only.
+        Whether Cellpose runs in 3-D.
     settings : dict
         The Cellpose settings given (the workflow config's `cellpose`
         section); a key present there is left as it is.
@@ -83,7 +84,8 @@ def applied_defaults(
     out: dict[str, Any] = {}
     fragments = settings.get("fragments", "auto")
     if fragments == "auto":
-        fragments = 0.1 if do_3D and settings.get("diameter") else None
+        volume = do_3D or settings.get("stitch_threshold")
+        fragments = 0.1 if volume and settings.get("diameter") else None
     out["fragments"] = fragments
     if do_3D and "flow3D_smooth" not in settings:
         if takes_smooth is None:

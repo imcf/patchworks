@@ -3,6 +3,7 @@
 import pickle
 
 import numpy as np
+import pytest
 
 
 def _make_blob_labels(shape=(1, 64, 64)):
@@ -140,3 +141,39 @@ def test_absorb_fragments_empty_and_open_labels_per_plane():
     for out in (out_plane, out_tuple):
         assert (out[1, 5:9, 5:9] == 1).all()
         assert not out[1, 7, 10:14].any()
+
+
+def test_join_planes_by_overlap():
+    from patchworks import join_planes
+
+    masks = np.zeros((6, 20, 20), "uint16")
+    masks[0, 2:8, 2:8] = 1
+    masks[1, 2:8, 3:9] = 4  # the same, one pixel over
+    masks[1, 12:18, 12:18] = 1  # another, though numbered like plane 0's
+    masks[2, 2:8, 2:14] = 9  # covers it, but twice as wide
+    masks[4, 2:8, 2:8] = 1  # after an empty plane
+    masks[5] = 3  # everything, no background
+    out = join_planes(masks, 0.6)
+    assert out.dtype == np.int32
+    assert out[0, 4, 4] == out[1, 4, 4]
+    assert len({out[0, 4, 4], out[1, 14, 14], out[2, 4, 4], out[4, 4, 4]}) == 4
+    assert out[5].min() == out[5].max() == out.max()
+    assert join_planes(masks, 0.3)[2, 4, 4] == out[0, 4, 4]
+    assert not join_planes(np.zeros((3, 4, 4), int)).any()
+    for bad in (0, 1.5):
+        with pytest.raises(ValueError, match="threshold"):
+            join_planes(masks, bad)
+    with pytest.raises(ValueError, match="z, y, x"):
+        join_planes(masks[0])
+
+
+def test_join_planes_gives_an_object_one_partner():
+    """Two halves over one object: only the larger overlap continues it."""
+    from patchworks import join_planes
+
+    masks = np.zeros((2, 10, 20), int)
+    masks[0, :, 0:20] = 1
+    masks[1, :, 0:12] = 1
+    masks[1, :, 12:20] = 2
+    out = join_planes(masks, 0.3)
+    assert out[1, 0, 0] == out[0, 0, 0] != out[1, 0, 19]

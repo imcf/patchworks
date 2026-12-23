@@ -462,6 +462,89 @@ def absorb_fragments(
     return out
 
 
+def join_planes(masks: np.ndarray, threshold: float = 0.3) -> np.ndarray:
+    """Join objects segmented plane by plane into 3-D ones.
+
+    Two objects of neighbouring planes become one when they overlap by at
+    least *threshold* (intersection over union), each with at most one
+    object of the next plane, the best overlap first. An object missing
+    from a plane is not followed across it.
+
+    Cellpose's own `stitch_threshold` uses the same rule, but numbers the
+    objects from 1 again after an empty plane, so cells far apart came out
+    as one (checked with Cellpose 4.3).
+
+    Parameters
+    ----------
+    masks : np.ndarray
+        Integer labels `(z, y, x)`; ids need only be unique within a plane.
+    threshold : float, optional
+        The overlap needed, above 0 and up to 1. Lower joins objects whose
+        outline moves or changes size quickly from plane to plane; higher
+        keeps stacked objects apart.
+
+    Returns
+    -------
+    np.ndarray
+        int32 labels of the same shape, numbered from 1.
+
+    Raises
+    ------
+    ValueError
+        When *masks* is not 3-D or *threshold* is out of range.
+
+    Examples
+    --------
+    >>> m = np.zeros((3, 1, 4), int)
+    >>> m[0, 0, :3] = 5
+    >>> m[1, 0, :2] = 7
+    >>> join_planes(m)[:, 0].tolist()
+    [[1, 1, 1, 0], [1, 1, 0, 0], [0, 0, 0, 0]]
+    """
+    masks = np.asarray(masks)
+    if masks.ndim != 3:
+        raise ValueError(
+            f"join_planes needs (z, y, x) labels; got {masks.ndim}-D"
+        )
+    if not 0 < threshold <= 1:
+        raise ValueError(f"threshold must be in (0, 1]; got {threshold!r}")
+    out = np.zeros(masks.shape, dtype=np.int32)
+    n_ids = 0
+    before = np.zeros(masks.shape[1:], dtype=np.int64)  # the last plane's ids
+    for z, plane in enumerate(masks):
+        # Ids 1..n of this plane, whatever they were.
+        found, compact = np.unique(plane, return_inverse=True)
+        compact = compact.reshape(plane.shape) + (0 if 0 in found else 1)
+        n = int(compact.max()) if compact.size else 0
+        final = np.zeros(n + 1, dtype=np.int64)
+        both = (before > 0) & (compact > 0)
+        if both.any():
+            pairs, shared = np.unique(
+                before[both] * (n + 1) + compact[both], return_counts=True
+            )
+            old, new = np.divmod(pairs, n + 1)
+            old_ids, old_sizes = np.unique(before, return_counts=True)
+            union = (
+                old_sizes[np.searchsorted(old_ids, old)]
+                + np.bincount(compact.ravel(), minlength=n + 1)[new]
+                - shared
+            )
+            iou = shared / union
+            taken = set()
+            for i in np.argsort(-iou, kind="stable"):
+                if iou[i] < threshold:
+                    break
+                if final[new[i]] == 0 and old[i] not in taken:
+                    final[new[i]] = old[i]
+                    taken.add(old[i])
+        fresh = np.flatnonzero(final[1:] == 0) + 1
+        final[fresh] = np.arange(n_ids + 1, n_ids + 1 + len(fresh))
+        n_ids += len(fresh)
+        before = final[compact]
+        out[z] = before
+    return out
+
+
 def fill_enclosed_holes(labels: np.ndarray) -> np.ndarray:
     """Fill background enclosed by objects, from the nearest object.
 

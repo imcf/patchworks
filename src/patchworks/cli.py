@@ -198,6 +198,7 @@ def _build_fn(args: argparse.Namespace, image: Any) -> Callable:
             gpu=args.gpu,
             diameter=args.diameter,
             do_3D=args.do_3d,
+            stitch_threshold=args.stitch_threshold,
             voxel_size=voxel or None,
             intensity_range=image_range,
         )
@@ -1117,6 +1118,13 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--model", default="cyto3")
     g.add_argument("--diameter", type=float)
     g.add_argument("--do-3d", action="store_true")
+    g.add_argument(
+        "--stitch-threshold",
+        type=float,
+        help="segment plane by plane and join outlines overlapping by this "
+        "much (0.3 is a start), instead of --do-3d; needs a --tile-shape of "
+        "several planes",
+    )
     g.add_argument(
         "--normalize",
         choices=("image", "tile"),

@@ -334,3 +334,67 @@ def test_parse_version_ignores_prerelease_suffix_digits():
     assert _parse_version("4.0.1.dev0") == (4, 0)
     assert _parse_version("3.1a2") == (3, 1)
     assert _parse_version("bad") == (0,)
+
+
+def test_planes_segmented_one_by_one_and_joined(monkeypatch):
+    """`stitch_threshold` hands Cellpose the stack, and joins its planes
+    again: its own joining reuses ids after an empty plane."""
+    import patchworks.plugins.cellpose as cp
+
+    calls = []
+
+    class Model:
+        def eval(self, img, **kwargs):
+            calls.append((img.shape, kwargs))
+            out = np.zeros(img.shape[-3:] if img.ndim > 2 else img.shape, "u2")
+            if out.ndim == 3:
+                out[0, 2:12, 2:12] = 1
+                out[2:, 20:30, 20:30] = 1  # Cellpose 4.3: 1 again
+            return (out,)
+
+    monkeypatch.setattr(cp, "_cellpose_models", object())
+    monkeypatch.setattr(cp, "_get_model", lambda d: Model())
+    size = {"z": 1.0, "y": 0.5, "x": 0.5}
+    fn = cp.cellpose_fn("m", stitch_threshold=0.3, voxel_size=size)
+    labels = fn(np.zeros((5, 40, 40)))
+    shape, kwargs = calls[0]
+    assert shape == (5, 40, 40)
+    assert kwargs["z_axis"] == 0 and kwargs["stitch_threshold"] == 0.3
+    assert kwargs["do_3D"] is False and kwargs["anisotropy"] == 2.0
+    assert len(np.unique(labels)) == 3
+    # Two channels first: z comes after them
+    cp.cellpose_fn("m", stitch_threshold=0.3, channel_axis=0)(
+        np.zeros((2, 5, 40, 40))
+    )
+    assert calls[1][1]["z_axis"] == 1
+    # One plane: nothing to join, an ordinary 2-D image
+    assert fn(np.zeros((1, 40, 40))).shape == (1, 40, 40)
+    assert calls[2][0] == (40, 40) and "stitch_threshold" not in calls[2][1]
+    with pytest.raises(ValueError, match="needs do_3D=False"):
+        cp.cellpose_fn("m", stitch_threshold=0.3, do_3D=True)
+    with pytest.raises(ValueError, match="in \\(0, 1\\]"):
+        cp.cellpose_fn("m", stitch_threshold=2)
+
+
+def test_tiles_for_joined_planes_keep_z_and_cost_less_than_3d():
+    from patchworks import auto_tile_shape_cellpose
+
+    sizes = {}
+    for key, how in (
+        ("2-D", {}),
+        ("3-D", {"do_3D": True}),
+        ("joined", {"stitch_threshold": 0.3}),
+    ):
+        sizes[key] = auto_tile_shape_cellpose(
+            (60, 20000, 20000),
+            "uint16",
+            diameter=30,
+            anisotropy=2.0,
+            use_gpu=True,
+            gpu_memory=24 * 1024**3,
+            available_memory=64 * 1024**3,
+            **how,
+        )
+    assert sizes["2-D"][0] == 1
+    assert sizes["joined"][0] == sizes["3-D"][0] == 60
+    assert sizes["joined"][1] > 2 * sizes["3-D"][1]

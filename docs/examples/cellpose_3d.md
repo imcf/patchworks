@@ -27,6 +27,31 @@ tile_process(
 )
 ```
 
+## Plane by plane, then joined
+
+`stitch_threshold` segments each plane once and joins the outlines that
+overlap by at least that much from plane to plane: faster than `do_3D`, and
+not sensitive to coarse z.
+
+```python
+fn = cellpose_fn(
+    "cpsam_v2",
+    gpu=True,
+    stitch_threshold=0.3,
+    diameter=20,
+    voxel_size=read_pixel_size("image.zarr"),
+)
+tile_shape = partial(
+    auto_tile_shape_cellpose, stitch_threshold=0.3, use_gpu=True, diameter=20
+)
+```
+
+patchworks joins the planes itself
+([`join_planes`](../api/postprocess.md)): Cellpose's own joining, checked in
+4.3, reuses ids after an empty plane, so cells far apart came out as one.
+
+## Anisotropy
+
 Without `voxel_size` (or `anisotropy=`), Cellpose assumes isotropic voxels
 and fragments objects along z. The cluster workflow passes the calibration
 by itself ([Configure](../guide/snakemake.md#2-configure)).

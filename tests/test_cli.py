@@ -175,6 +175,7 @@ def test_cli_expect_validation_and_cellpose_intensity_range_level(
         gpu=False,
         diameter=None,
         do_3d=True,
+        stitch_threshold=None,
     )
     cli._build_fn(args, None)
     assert seen_calls == [(store, None, {"level": 1})]
