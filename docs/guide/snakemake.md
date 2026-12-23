@@ -99,7 +99,8 @@ pixi run status $C               # how far it got (from another shell)
 ```
 
 To choose settings, `pixi run tune $C --set threshold=0.03,0.05` shows them
-[side by side on one tile](review.md#what-kind-of-mistakes-and-are-new-settings-better).
+[side by side on one tile](review.md#what-kind-of-mistakes-and-are-new-settings-better),
+and several configs [compare methods](review.md#which-method-is-best-on-my-images).
 For a folder of images, conditions or a time series, see
 [Many images](batch.md).
 
@@ -207,10 +208,34 @@ membrane alone, or grow cells from the nuclei ([membrane
 cells](membrane_cells.md)).
 
 **Cellpose model names** differ between versions: v3 has `cyto3`,
-`nuclei`; v4 the `cpsam` family. A name the installed version lacks is
+`nuclei`; v4 the `cpsam` family, and from 4.2 `cpsam_v2` (fewer false
+objects in dim regions) and `cpdino`. `cpdino` needs DINOv3, which comes
+under Meta's own licence: `pixi run -e cellpose4-dino ...`. An environment
+installed before June 2026 gets the new models with
+`pixi update -e cellpose4 cellpose`. A name the installed version lacks is
 refused before anything runs. For 3-D, the anisotropy is taken from the
 image's calibration; set `cellpose: {anisotropy: 1}` if results show rings
 along z (faster, slightly less exact at the top and bottom).
+
+**Plane by plane, then joined** — instead of `do_3D`, Cellpose can segment
+each plane once and join the outlines that overlap from one plane to the
+next:
+
+```yaml
+cellpose:
+  do_3D: false
+  stitch_threshold: 0.3   # overlap (IoU) needed between two planes
+```
+
+It looks at one view instead of three, so it is faster and takes larger
+tiles, and it does not suffer from planes far apart in z. `do_3D` follows
+slanted or irregular cells better: [compare both](review.md#which-method-is-best-on-my-images)
+on your image. A lower threshold joins more; a higher one keeps cells on top
+of each other apart. Tiles need several planes, as `tile_shape: "auto"`
+gives them.
+
+**StarDist** — round nuclei, also crowded ones:
+[its page](../examples/stardist.md).
 
 **Same contrast in every tile** — Cellpose rescales each input from its
 own percentiles, which gives every tile its own contrast and cuts cells at
@@ -224,10 +249,11 @@ the DoG threshold, a fraction of the image's intensity range. The values used
 are in the labels' provenance.
 
 **Fragments in 3-D** — 3-D Cellpose often splits a cell into a body and
-slivers, and leaves specks in dim regions. With `do_3D`, each tile's
+slivers, and leaves specks in dim regions. With `do_3D` or
+`stitch_threshold`, each tile's
 objects smaller than a tenth of a typical cell are merged into the cell they
-touch most (or dropped when they touch nothing), and the flows are smoothed
-(`flow3D_smooth: 1`). Change the share with `cellpose: {fragments: 0.05}`,
+touch most (or dropped when they touch nothing); with `do_3D` the flows are
+smoothed too (`flow3D_smooth: 1`). Change the share with `cellpose: {fragments: 0.05}`,
 or turn it off with `fragments: null`.
 
 **Halo** — `overlap: "auto"` sizes it from the objects: an earlier run's
@@ -323,4 +349,4 @@ often offline: download model weights once on the login node. See
 | `Network is unreachable` in a segment job | offline GPU node: fetch the model once on the login node |
 | `Virtual package '__cuda' does not match` | `export CONDA_OVERRIDE_CUDA=12.0` on the login node |
 | Out of GPU memory | smaller `tile_shape`, or `do_3D: false` |
-| `No module named ...` in a job | the method needs another environment (`-e plantseg`, `-e cuda12`, ...); the run says which |
+| `No module named ...` in a job | the method needs another environment (`-e plantseg`, `-e stardist`, `-e cuda12`, ...); the run says which |

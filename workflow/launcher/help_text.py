@@ -120,14 +120,17 @@ HELP = {
     "with *Try it on a GPU*, else 30. The plan says which.\n\n"
     "Example: `[20, 80, 80]` for nuclei about 70 pixels across",
     "method": "**cellpose**: cells or nuclei from a deep-learning model, "
-    "the usual. **PlantSeg**: cells from a membrane stain. **watershed**: "
+    "the usual. **StarDist**: round nuclei, also crowded ones. "
+    "**PlantSeg**: cells from a membrane stain. **watershed**: "
     "cells grown from nuclei on a membrane stain. **DoG**: small bright "
     "spots and thin structures (cilia, puncta), optionally deconvolved. "
     "**threshold**: bright objects on a dark background (quick, on the "
     "CPU). **custom**: your own function.",
     # cellpose
     "cp_model": "The Cellpose model. Cellpose 3: `cyto3` (cells), `nuclei`. "
-    "Cellpose 4: `cpsam`. Only the cluster's installed version's names "
+    "Cellpose 4: `cpsam_v2` (from 4.2; fewer false objects in dim regions "
+    "than `cpsam`), or `cpdino`, which needs the `cellpose4-dino` "
+    "environment. Only the cluster's installed version's names "
     "are offered; or type the path of your own trained model.",
     "cp_diameter": "The typical object diameter, in pixels (at the level "
     "segmented). 0: Cellpose estimates it, tile by tile -- slower and less "
@@ -136,6 +139,11 @@ HELP = {
     "cp_do_3d": "Segment in 3-D: objects are followed through z. Off: each "
     "plane alone, then stitched. 3-D is better for round objects in a "
     "fine z-stack, and needs more GPU memory. Turn it off for a 2-D image.",
+    "cp_stitch_threshold": "Segment each plane alone, then join outlines of "
+    "neighbouring planes that overlap by at least this much (0 to 1). Faster "
+    "than 3-D, and often better where z is much coarser than x and y. 0: "
+    "one tile per plane, joined by the stitching like any tiles.\n\n"
+    "Example: 0.3",
     "cp_gpu": "Run Cellpose on the GPU (the segment jobs have one). Off "
     "only to test on CPU nodes: much slower.",
     "cp_extra_kwargs": "Any other Cellpose setting, as YAML `key: value` "
@@ -147,6 +155,26 @@ HELP = {
     "the whole image** (measured once): the same contrast in every tile, "
     "so cells are not cut at tile seams -- the usual. **Each tile its "
     "own**: for very uneven staining.",
+    # StarDist
+    "sd_model": "`2D_versatile_fluo`: nuclei in fluorescence, plane by "
+    "plane, then joined. `3D_demo`: 3-D, trained on simulated nuclei only. "
+    "Or type the folder of a model trained on your own crops (on the "
+    "cluster).",
+    "sd_prob_thresh": "How sure StarDist must be of a nucleus: lower finds "
+    "more, and more false ones. 0: the value stored with the model.\n\n"
+    "Example: 0.4",
+    "sd_nms_thresh": "How much two nuclei may overlap before only the surer "
+    "is kept: higher keeps more in crowded regions. 0: the value stored "
+    "with the model.\n\n"
+    "Example: 0.4",
+    "sd_stitch_threshold": "For a 2-D model: how much the outlines of "
+    "neighbouring planes must overlap to be one nucleus. Lower joins more; "
+    "higher keeps nuclei on top of each other apart. 0: 0.3.\n\n"
+    "Example: 0.5",
+    "sd_extra_kwargs": "Any other StarDist setting, as YAML `key: value` "
+    "lines.\n\n"
+    "Examples: `scale: 0.5` (nuclei much larger than the model's), "
+    "`n_tiles: [2, 2]` (out of GPU memory)",
     # PlantSeg and the watershed
     "ps_model": "PlantSeg's U-Net predicting cell boundaries. "
     "`generic_confocal_3D_unet` for confocal, "

@@ -10,11 +10,12 @@ channel: 0
 overlap: [4, 30, 30] # halo per axis (z, y, x): about one object; "auto" sizes it
 # method: "cellpose"      # or "threshold" (CPU, testing), "custom" (see config_cilia.yaml)
 cellpose:
-  model: "nuclei" # Cellpose 3: cyto3, nuclei; Cellpose 4: cpsam
+  model: "nuclei" # Cellpose 3: cyto3, nuclei; Cellpose 4: cpsam_v2, cpsam
   diameter: 30 # pixels
   do_3D: true
   # gpu: true
   # anisotropy: null        # z step / pixel size; null: from the image
+  # stitch_threshold: 0.3   # with do_3D: false: each plane alone, then joined
   # flow3D_smooth: 1        # 3-D: smooth the flows; 0: off
   # fragments: 0.1          # 3-D: fold objects under 10% of a cell into it; null: off
   # cellprob_threshold: 0.0 # higher: fewer, tighter cells

@@ -134,7 +134,8 @@ Every run ends by zipping the store into one `image.zarr.zip`, unless
 *zip the results* is off.
 
 Sharding and `cellpose.do_3D` are on by default: turn `do_3D` off for a
-2-D image.
+2-D image, or to segment plane by plane and join the planes (*join planes
+overlapping by*, 0.3 for a start).
 
 The configs it writes (`config/launcher_*/`) are ordinary workflow
 configs you can also run from a terminal, the `multi.yaml` with

@@ -951,6 +951,12 @@ SHORT_KEYS = {
     "cpd": "cp_diameter",
     "cp3": "cp_do_3d",
     "cpg": "cp_gpu",
+    "cps": "cp_stitch_threshold",
+    "sdm": "sd_model",
+    "sdp": "sd_prob_thresh",
+    "sdn": "sd_nms_thresh",
+    "sds": "sd_stitch_threshold",
+    "sdx": "sd_extra_kwargs",
     "cpx": "cp_extra_kwargs",
     "norm": "normalize",
     "psm": "ps_model",
@@ -1671,9 +1677,18 @@ def segmentation_form(
     v["method"] = (
         st.segmented_control(
             "method",
-            ["cellpose", "plantseg", "watershed", "dog", "threshold", "custom"],
+            [
+                "cellpose",
+                "stardist",
+                "plantseg",
+                "watershed",
+                "dog",
+                "threshold",
+                "custom",
+            ],
             format_func=lambda m: {
                 "dog": "DoG (+ deconvolution)",
+                "stardist": "StarDist (round nuclei)",
                 "plantseg": "PlantSeg (cells, membranes)",
                 "watershed": "watershed (cells from nuclei)",
             }.get(m, m),
@@ -1701,6 +1716,14 @@ def segmentation_form(
         v["cp_do_3d"] = c3.checkbox(
             "cellpose.do_3D", **_init(f"{k}cp3", value=True)
         )
+        if not v["cp_do_3d"]:
+            v["cp_stitch_threshold"] = c3.number_input(
+                "join planes overlapping by (0 = off)",
+                min_value=0.0,
+                max_value=1.0,
+                step=0.05,
+                **_init(f"{k}cps", value=0.0),
+            )
         with advanced_only("cellpose_gpu", k, c4):
             v["cp_gpu"] = st.checkbox(
                 "cellpose.gpu", **_init(f"{k}cpg", value=True)
@@ -1723,6 +1746,8 @@ def segmentation_form(
             )
     elif v["method"] in core.SEEDED:
         plantseg_form(v, k, others or [])
+    elif v["method"] == "stardist":
+        stardist_form(v, k)
     elif v["method"] == "dog":
         c1, c2, c3, c4 = st.columns(4)
         v["dog_low_sigma"] = c1.number_input(
@@ -1941,6 +1966,43 @@ def plantseg_form(v: dict, k: str, others: list[str]) -> None:
             "more settings (YAML mapping)",
             height=68,
             **_init(f"{k}px", value=""),
+        )
+
+
+def stardist_form(v: dict, k: str) -> None:
+    """StarDist: round nuclei, from one channel.
+
+    Parameters
+    ----------
+    v : dict
+        The segmentation's form values, added to.
+    k : str
+        Its widget keys' prefix.
+    """
+    c1, c2, c3, c4 = st.columns(4)
+    models = list(core.STARDIST_MODELS)
+    if st.session_state.get(f"{k}sdm") not in (None, *models):
+        models.append(st.session_state[f"{k}sdm"])  # a loaded one
+    v["sd_model"] = c1.selectbox(
+        "model", models, accept_new_options=True, **_init(f"{k}sdm")
+    )
+    for col, name, key, label in (
+        (c2, "sd_prob_thresh", "sdp", "prob_thresh (0 = the model's)"),
+        (c3, "sd_nms_thresh", "sdn", "nms_thresh (0 = the model's)"),
+        (c4, "sd_stitch_threshold", "sds", "stitch_threshold (0 = 0.3)"),
+    ):
+        v[name] = col.number_input(
+            label,
+            min_value=0.0,
+            max_value=1.0,
+            step=0.05,
+            **_init(f"{k}{key}", value=0.0),
+        )
+    with advanced_only("stardist_more", k):
+        v["sd_extra_kwargs"] = st.text_area(
+            "more settings (YAML mapping)",
+            height=68,
+            **_init(f"{k}sdx", value=""),
         )
 
 

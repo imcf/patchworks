@@ -11,6 +11,7 @@ Python 3.11 or later. Add what you need:
 | Extra | For |
 | --- | --- |
 | `cellpose` (`cellpose3`, `cellpose4` to pin) | the Cellpose plugin |
+| `stardist` | the StarDist plugin (TensorFlow; add `tensorflow[and-cuda]` for a GPU) |
 | `bioio`, `imaris` | converting CZI, LIF, ND2, TIFF, `.ims` to OME-Zarr |
 | `napari` | viewing and reviewing results |
 | `review` | object tables as pandas, Excel export |

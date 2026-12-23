@@ -79,6 +79,7 @@ nav:
     - Cellpose: api/plugins/cellpose.md
     - Difference of Gaussians: api/plugins/dog.md
     - Nuclei-seeded watershed: api/plugins/watershed.md
+    - StarDist: api/plugins/stardist.md
     - PlantSeg: api/plugins/plantseg.md
     - CAREamics denoising: api/plugins/careamics.md
     - OME-ZARR conversion: api/plugins/ome_zarr.md

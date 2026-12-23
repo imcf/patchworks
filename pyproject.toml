@@ -64,6 +64,9 @@ dog = ["pycudadecon"]
 # Brings PyTorch. PlantSeg (patchworks.plugins.plantseg) has no extra: it is
 # on conda-forge only (`plant-seg`; the workflow's `-e plantseg`).
 careamics = ["careamics>=0.3"]
+# stardist: star-convex nuclei (patchworks.plugins.stardist). Brings
+# TensorFlow; add tensorflow[and-cuda] for a GPU.
+stardist = ["stardist>=0.9", "tensorflow>=2.16"]
 gpu = ["nvidia-ml-py"]
 # neuroglancer: `patchworks serve` hosts its viewer next to the store, so
 # the browser reads both from one address (a public page may not read

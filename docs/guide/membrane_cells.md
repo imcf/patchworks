@@ -1,6 +1,6 @@
 # Cells from a membrane stain
 
-With a membrane marker and a nuclear dye, Cellpose 4 (`cpsam`) tends to
+With a membrane marker and a nuclear dye, Cellpose 4 (`cpsam`, `cpsam_v2`) tends to
 segment the bright nuclei, and on the membrane alone a faint wall merges two
 cells. patchworks has plugins for this, all ordinary
 [custom functions](custom_segmentation.md):

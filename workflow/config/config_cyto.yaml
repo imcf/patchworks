@@ -7,7 +7,7 @@ channel: 0 # cytoplasm or membrane
 nuclei_channel: 1 # null: one channel only
 overlap: [4, 30, 30] # halo per axis (z, y, x): about one cell; "auto" sizes it
 cellpose:
-  model: "cyto3" # Cellpose 4: "cpsam"
+  model: "cyto3" # Cellpose 4: "cpsam_v2"
   diameter: 30 # pixels
   do_3D: true
   # gpu: true
