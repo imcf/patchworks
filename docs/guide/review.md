@@ -200,12 +200,40 @@ objects outlined, their number and the time it took. With `--truth`, each is
 also scored on your corrected crops and the best comes first. Settings of
 the merge (`min_volume`, `max_volume`) are not applied there.
 
+### Which method is best on my images?
+
+Give `tune` several configs, one per method. Each segments the same place
+and is scored on the same crops, whatever its own tile size:
+
+```bash
+pixi run tune cellpose.yaml dog.yaml --truth truth/
+pixi run tune my_multi.yaml --only nuclei_a --only nuclei_b --truth truth/
+pixi run tune cellpose.yaml dog.yaml --set "nuclei (dog):threshold=0.03,0.05"
+```
+
+The page is `methods.html` in the `work_dir`. Two configs that both make
+`nuclei` are told apart by their file; `--set` takes that name before a `:`
+for a setting of one of them.
+
+Methods in different environments share a page with `--add`, one call each:
+
+```bash
+pixi run -e cellpose4 tune cellpose.yaml --truth truth/ --add nuclei.html
+pixi run -e stardist tune stardist.yaml --truth truth/ --add nuclei.html
+```
+
+A call again with the same config replaces its rows. The page refuses
+scores from other crops, or from crops corrected since: start another. Crops
+corrected from one method's labels favour it a little, so check their
+outlines with that in mind. The time per tile includes loading the model for
+the first try of each method.
+
 ## Train Cellpose on your corrections
 
 The same folder is what Cellpose trains on:
 
 ```bash
-cellpose --train --use_gpu --dir truth/ --pretrained_model cpsam   # Cellpose 4
+cellpose --train --use_gpu --dir truth/ --pretrained_model cpsam_v2   # Cellpose 4.2 or later
 cellpose --train --use_gpu --dir truth/ --pretrained_model cyto3 --chan 1 --chan2 2
 ```
 
@@ -213,6 +241,9 @@ cellpose --train --use_gpu --dir truth/ --pretrained_model cyto3 --chan 1 --chan
 written to `truth/models/`; give its path as `cellpose: {model: ...}` in the
 config. Cut other crops to judge it (`--seed 1`, another folder): scored on
 the crops it was trained on, any model looks good.
+
+StarDist trains on them too, also in 3-D: see
+[StarDist](../examples/stardist.md#train-it-on-your-own-nuclei).
 
 ## Using the corrections
 

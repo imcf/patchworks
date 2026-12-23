@@ -97,13 +97,15 @@ PLANTSEG = {
     "label_name": "cyto",
 }
 DOG_GPU = {"method": "dog", "dog_use_gpu": True, "label_name": "cilia"}
+STARDIST = {"method": "stardist", "label_name": "nuclei"}
+DINO = {"method": "cellpose", "cp_model": "cpdino", "label_name": "cells"}
 
 
 def test_environment_matches_what_the_workflow_checks():
     """needed_packages names what _pw.environment_problems would refuse."""
     from _pw import environment_problems, has_module
 
-    for extra in (PLANTSEG, DOG_GPU):
+    for extra in (PLANTSEG, DOG_GPU, STARDIST, DINO):
         cfg = core.build_config({**BASE, **extra})
         needs = core.needed_packages(cfg)
         assert needs
@@ -125,6 +127,62 @@ def test_suggested_environment():
     )
     assert env == "plantseg" and len(reasons) == 2
     assert core.suggest_environment([cfg(PLANTSEG)], ["default"])[0] is None
+    assert core.suggest_environment([cfg(STARDIST)], envs)[0] == "stardist"
+    assert core.suggest_environment([cfg(DINO)], envs)[0] == "cellpose4-dino"
+    # TensorFlow and PlantSeg are not in one environment: said, not guessed
+    both = [cfg(STARDIST), cfg(PLANTSEG)]
+    assert core.suggest_environment(both, envs)[0] is None
+
+
+@pytest.mark.parametrize(
+    "extra, block",
+    [
+        (
+            {
+                "method": "cellpose",
+                "cp_do_3d": False,
+                "cp_stitch_threshold": 0.4,
+            },
+            {"do_3D": False, "stitch_threshold": 0.4},
+        ),
+        (
+            {
+                "method": "stardist",
+                "sd_model": "/models/mine",
+                "sd_prob_thresh": 0.4,
+                "sd_extra_kwargs": "scale: [1, 0.5, 0.5]",
+            },
+            {
+                "model": "/models/mine",
+                "prob_thresh": 0.4,
+                "scale": [1, 0.5, 0.5],
+            },
+        ),
+    ],
+)
+def test_planes_and_stardist_come_back_as_written(extra, block):
+    import yaml
+
+    cfg = core.build_config({**BASE, **extra})
+    kept = cfg.get("cellpose") or cfg["custom"]["kwargs"]
+    assert block.items() <= kept.items()
+    state = core.segmentation_state(cfg)
+    if extra["method"] == "cellpose":
+        assert state["cps"] == 0.4 and state["cp3"] is False
+        assert state["cpx"] == ""
+    else:
+        assert state["method"] == "stardist" and state["sdp"] == 0.4
+        assert yaml.safe_load(state["sdx"]) == {"scale": [1, 0.5, 0.5]}
+    # 3-D wins over a join left in the form
+    cfg = core.build_config(
+        {**BASE, **DINO, "cp_do_3d": True, "cp_stitch_threshold": 0.4}
+    )
+    assert "stitch_threshold" not in cfg["cellpose"]
+
+
+def test_stardist_takes_one_channel():
+    cfg = core.build_config({**BASE, **STARDIST, "nuclei_channel": 1})
+    assert "one channel" in core.config_problems(cfg)[0]
 
 
 def test_setup_line_gets_the_environment():
@@ -1927,7 +1985,15 @@ INPUTS = (
 
 @pytest.mark.parametrize(
     "method",
-    ["cellpose", "plantseg", "watershed", "dog", "threshold", "custom"],
+    [
+        "cellpose",
+        "stardist",
+        "plantseg",
+        "watershed",
+        "dog",
+        "threshold",
+        "custom",
+    ],
 )
 def test_every_setting_explains_itself(method):
     """Each field has its question mark: what it does, and an example."""
@@ -2837,7 +2903,8 @@ def _cfg_files(at) -> str:
 
 
 @pytest.mark.parametrize(
-    "method", ["cellpose", "plantseg", "watershed", "dog", "custom"]
+    "method",
+    ["cellpose", "stardist", "plantseg", "watershed", "dog", "custom"],
 )
 def test_simple_mode_hides_the_advanced_groups_at_their_defaults(method):
     """A fresh form's values are the defaults `ADVANCED_ONLY` says, so
@@ -2856,6 +2923,7 @@ def test_simple_mode_hides_the_advanced_groups_at_their_defaults(method):
     boxes = _advanced_boxes(at)
     expected = {
         "cellpose": "cellpose_more",
+        "stardist": "stardist_more",
         "plantseg": "seeded_more",
         "watershed": "seeded_more",
         "dog": "dog_gpu",

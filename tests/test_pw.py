@@ -8,6 +8,7 @@ sys.path.insert(
 )
 
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 
 def test_with_voxel_size_fills_in_cellposes_calibration(tmp_path):
@@ -1063,3 +1064,46 @@ def test_clear_preparation_removes_parts_and_halos(tmp_path):
     assert not (run / "seg").exists()
     assert not parts.exists()
     assert not halo.exists()
+
+
+def test_joining_planes_is_checked_before_a_run(monkeypatch):
+    import _pw
+
+    monkeypatch.setattr(_pw, "_cellpose_model_problems", lambda cp: [])
+    monkeypatch.setitem(sys.modules, "patchworks.plugins.cellpose", None)
+
+    def problems(tile="auto", **cellpose):
+        cfg = {
+            "method": "cellpose",
+            "tile_shape": tile,
+            "cellpose": {"model": "m", **cellpose},
+        }
+        try:
+            _pw.validate_config(cfg)
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    assert problems(stitch_threshold=0.3) == ""
+    assert problems([16, 512, 512], stitch_threshold=0.3) == ""
+    assert "has one" in problems([1, 512, 512], stitch_threshold=0.3)
+    assert "do_3D: false" in problems(stitch_threshold=0.3, do_3D=True)
+    assert "at most 1" in problems(stitch_threshold=3)
+
+
+def test_stardist_and_dino_say_their_environment(monkeypatch):
+    import _pw
+
+    monkeypatch.setattr(_pw, "has_module", lambda name: False)
+    stardist = {
+        "method": "custom",
+        "nuclei_channel": 1,
+        "custom": {"module": "patchworks.plugins.stardist"},
+    }
+    assert "-e stardist" in _pw.environment_problems(stardist)[0]
+    with pytest.raises(ValueError, match="StarDist segments one channel"):
+        _pw.validate_config(stardist)
+    dino = {"method": "cellpose", "cellpose": {"model": "cpdino-vitb"}}
+    assert "cellpose4-dino" in _pw.environment_problems(dino)[0]
+    dino["cellpose"]["model"] = "cpsam_v2"
+    assert _pw.environment_problems(dino) == []

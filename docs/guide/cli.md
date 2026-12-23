@@ -79,7 +79,7 @@ of date), each with its repair, and prints what the store holds.
 | `--method` | What it does | Main flags |
 | --- | --- | --- |
 | `threshold` (default) | one global threshold (Otsu over the image unless `--threshold`), then connected components | `--threshold` |
-| `cellpose` | [Cellpose](../api/plugins/cellpose.md) | `--model`, `--diameter`, `--do-3d`, `--gpu` |
+| `cellpose` | [Cellpose](../api/plugins/cellpose.md) | `--model`, `--diameter`, `--do-3d` or `--stitch-threshold`, `--gpu` |
 | `dog` | [difference of Gaussians](../api/plugins/dog.md) | `--low-sigma`, `--high-sigma`, `--threshold` |
 | `custom` | any importable function | `--fn module:function`, `--fn-kwargs '{"k": 1}'` |
 

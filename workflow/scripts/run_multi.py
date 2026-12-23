@@ -1236,6 +1236,7 @@ def _resolve_shared_tile_shape(
                 diameter=cp.get("diameter"),
                 gpu_memory=gpu_bytes,
                 n_channels=n_channels,
+                stitch_threshold=cp.get("stitch_threshold"),
             )
         else:
             sizer = partial(

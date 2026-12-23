@@ -80,6 +80,8 @@ def provenance(**settings: Any) -> dict[str, Any]:
                 "plantseg",
                 "plant-seg",
                 "careamics",
+                "stardist",
+                "tensorflow",
                 "torch",
                 "pycudadecon",
             )

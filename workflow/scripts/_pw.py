@@ -662,6 +662,7 @@ def resolve_tile_shape(cfg, image, work_dir) -> tuple[int, ...]:
             gpu_memory=gpu_bytes,
             n_channels=n_channels,
             anisotropy=anisotropy,
+            stitch_threshold=cp.get("stitch_threshold"),
         )
     else:
         sizer = partial(
@@ -988,6 +989,8 @@ def plan_run(
     preview: str | None = None,
     *,
     remember: bool = True,
+    region=None,
+    plane: int | None = None,
 ) -> dict:
     """What a run will do, from its converted image, without running it.
 
@@ -1006,6 +1009,13 @@ def plan_run(
     preview : str, optional
         With *sample*, a PNG path: the last tile tried is drawn there, its
         middle plane and the objects found on it outlined.
+    region : sequence of tuple of int, optional
+        With *sample*, segment this part of the image (`(start, stop)` per
+        axis) instead of the fullest tiles, to compare methods whose tiles
+        differ on the same place.
+    plane : int, optional
+        With *preview*, the plane of the tile to draw; default the one with
+        the most objects.
     remember : bool, optional
         Keep the objects' sizes for the run's `overlap: "auto"` (default);
         False when only trying other settings.
@@ -1094,6 +1104,10 @@ def plan_run(
             pool[int(i)]
             for i in np.linspace(0, len(pool) - 1, min(sample, len(pool)))
         ]
+    regions = None if occupied is None else [tiles[i] for i in occupied]
+    if region is not None:
+        pick = [len(tiles)]
+        tiles = [*tiles, tuple(slice(*map(int, r)) for r in region)]
     # The tile exactly as segment hands it to the method: the halo, and the
     # nuclei channel or seeds stacked on a leading axis.
     stacked = open_image(
@@ -1122,7 +1136,6 @@ def plan_run(
         f"trying {len(pick)} tile(s) of {list(tile_shape)} (+ overlap "
         f"{list(overlap)}) on {_device()}; the first also loads the model"
     )
-    regions = None if occupied is None else [tiles[i] for i in occupied]
     fn = measured_fn(cfg, store, regions)
     times = []
     labels = None
@@ -1169,9 +1182,10 @@ def plan_run(
         tile_labels = np.asarray(labels)[inner]
         plan["preview"] = str(preview)
         plan["preview_tile"] = int(index)
+        plan["preview_box"] = [[s.start, s.stop] for s in tiles[index]]
         plan["preview_objects"] = int(len(np.unique(tile_labels)) - 1)
         plan["preview_plane"] = write_preview(
-            np.asarray(image[tiles[index]]), tile_labels, preview
+            np.asarray(image[tiles[index]]), tile_labels, preview, plane
         )
     if extents:
         measured = np.concatenate(extents)
@@ -1203,7 +1217,7 @@ def plan_run(
     return plan
 
 
-def write_preview(image, labels, path) -> int | None:
+def write_preview(image, labels, path, plane=None) -> int | None:
     """A PNG of one tile: the image, and beside it the objects outlined.
 
     The image is stretched between its 1st and 99th percentiles; each
@@ -1217,20 +1231,23 @@ def write_preview(image, labels, path) -> int | None:
         Its labels.
     path : str or Path
         The PNG to write.
+    plane : int, optional
+        The plane of a 3-D tile to show; default the one with the most
+        objects.
 
     Returns
     -------
     int or None
-        For a 3-D tile, the plane shown (the one with the most objects);
-        None for 2-D.
+        For a 3-D tile, the plane shown; None for 2-D.
     """
     from PIL import Image
     from skimage.segmentation import find_boundaries
 
     import numpy as np
 
-    plane = None
-    if image.ndim == 3:
+    if image.ndim == 2:
+        plane = None
+    elif plane is None:
         # The plane with the most objects (else the brightest): the middle
         # one may miss the signal.
         counts = [len(np.unique(labels[z])) for z in range(labels.shape[0])]
@@ -1240,6 +1257,7 @@ def write_preview(image, labels, path) -> int | None:
             plane = best[len(best) // 2]
         else:
             plane = int(np.argmax(image.reshape(image.shape[0], -1).mean(1)))
+    if plane is not None:
         image, labels = image[plane], labels[plane]
     image = image.astype(np.float32)
     lo, hi = np.percentile(image, (1, 99))
@@ -1312,6 +1330,15 @@ def fetch_models(cfg) -> str:
 
         fetch_model(model)
         return f"cached PlantSeg model {model}"
+    if (
+        method == "custom"
+        and custom.get("module") == "patchworks.plugins.stardist"
+    ):
+        from patchworks.plugins.stardist import DEFAULT_MODEL, fetch_model
+
+        model = (custom.get("kwargs") or {}).get("model", DEFAULT_MODEL)
+        fetch_model(model)
+        return f"cached StarDist model {model}"
     return f"method {method!r}: no model to fetch"
 
 
@@ -1946,8 +1973,29 @@ def validate_config(cfg) -> None:
             problems.append('method: "cellpose" needs a cellpose: block')
         else:
             problems.extend(_cellpose_problems(cp))
+            tile = cfg.get("tile_shape", "auto")
+            if (
+                cp.get("stitch_threshold")
+                and isinstance(tile, (list, tuple))
+                and len(tile) == 3
+                and tile[0] == 1
+            ):
+                problems.append(
+                    "cellpose.stitch_threshold joins the planes of a tile, "
+                    f"but tile_shape {list(tile)} has one: give it more, or "
+                    'tile_shape: "auto"'
+                )
     elif method == "custom":
         problems.extend(_custom_problems(cfg.get("custom")))
+        module = (cfg.get("custom") or {}).get("module")
+        if (
+            module == "patchworks.plugins.stardist"
+            and cfg.get("nuclei_channel") is not None
+        ):
+            problems.append(
+                "StarDist segments one channel: set channel to the nuclei, "
+                "and leave nuclei_channel out"
+            )
 
     if cfg.get("normalize", "image") not in ("image", "tile"):
         problems.append(
@@ -2105,6 +2153,13 @@ def environment_problems(cfg) -> list[str]:
     import importlib
 
     needs: dict[str, str] = {}
+    if cfg.get("method", "cellpose") == "cellpose":
+        model = str((cfg.get("cellpose") or {}).get("model", ""))
+        if model.startswith("cpdino"):
+            needs["dinov3"] = (
+                f"Cellpose's {model} is built on DINOv3, in its own "
+                "environment: pixi run -e cellpose4-dino ..."
+            )
     if cfg.get("method") == "custom":
         spec = cfg.get("custom") or {}
         try:
@@ -2209,6 +2264,19 @@ def _cellpose_problems(cp: dict) -> list[str]:
         to check against.
     """
     problems = _cellpose_model_problems(cp)
+    threshold = cp.get("stitch_threshold")
+    if threshold:
+        if cp.get("do_3D"):
+            problems.append(
+                "cellpose.stitch_threshold joins planes segmented one by one "
+                "and do_3D segments in 3-D: set do_3D: false, or drop "
+                "stitch_threshold"
+            )
+        if not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
+            problems.append(
+                "cellpose.stitch_threshold must be above 0 and at most 1; "
+                f"got {threshold!r}"
+            )
     known = ("model", "diameter", "do_3D", "gpu")
     extra = {k: v for k, v in cp.items() if k not in known}
     if not extra:
@@ -2338,6 +2406,7 @@ IMAGE_WIDE_PLUGINS = (
     "patchworks.plugins.watershed",
     "patchworks.plugins.plantseg",
     "patchworks.plugins.dog",
+    "patchworks.plugins.stardist",
 )
 
 

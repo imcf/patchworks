@@ -671,6 +671,7 @@ def auto_tile_shape_cellpose(
     n_channels: int = 1,
     anisotropy: float | None = None,
     verbose: bool = False,
+    stitch_threshold: float | None = None,
 ) -> tuple[int, ...]:
     """Cellpose-optimised tile shape.
 
@@ -683,6 +684,10 @@ def auto_tile_shape_cellpose(
     **do_3D=True**
         z is kept at its full extent per tile. y and x are tiled based on the
         available memory, accounting for the 3× overhead of three plane orientations.
+
+    **stitch_threshold set (planes segmented one by one, then joined)**
+        z is kept at its full extent too, for a third of the cost: one plane
+        orientation, and z is not resized.
 
     Parameters
     ----------
@@ -725,6 +730,8 @@ def auto_tile_shape_cellpose(
         isotropic, i.e. no resize.
     verbose : bool, optional
         Log the chosen shape and memory estimates.
+    stitch_threshold : float, optional
+        The `stitch_threshold` Cellpose will be given; ignored with *do_3D*.
 
     Returns
     -------
@@ -764,7 +771,7 @@ def auto_tile_shape_cellpose(
     leading = [1] * (len(shape) - n_spatial)
     min_tile = int(4 * diameter) if diameter is not None else 1
 
-    if n_spatial == 2 or not do_3D:
+    if n_spatial == 2 or not (do_3D or stitch_threshold):
         # Two axes resized, so the cost per configured pixel is rescale**2.
         max_pixels_2d = max(1, int(max_raw_bytes // (itemsize * rescale**2)))
         tile_side = max(min_tile, int(max_pixels_2d**0.5))
@@ -776,13 +783,16 @@ def auto_tile_shape_cellpose(
             chunk_spatial = [1, min(y, tile_side), min(x, tile_side)]
     else:
         z, y, x = shape[-3], shape[-2], shape[-1]
-        # All three axes are resized: z by anisotropy * rescale, y/x by
-        # rescale each -- so one configured voxel costs
-        # anisotropy * rescale**3 of them.
-        effective_z = z * z_resize * rescale**3
-        max_pixels_per_slice = max(
-            1, int((max_raw_bytes // 3) // (effective_z * itemsize))
-        )
+        if do_3D:
+            # All three axes are resized: z by anisotropy * rescale, y/x by
+            # rescale each -- so one configured voxel costs
+            # anisotropy * rescale**3 of them. Three plane orientations.
+            effective_z = z * z_resize * rescale**3
+            budget = max_raw_bytes // 3
+        else:
+            effective_z = z * rescale**2
+            budget = max_raw_bytes
+        max_pixels_per_slice = max(1, int(budget // (effective_z * itemsize)))
         tile_side = max(min_tile, int(max_pixels_per_slice**0.5))
         chunk_spatial = [z, min(y, tile_side), min(x, tile_side)]
 

@@ -62,6 +62,17 @@ careamics = ">=0.3"
 [feature.careamics.tasks]
 denoise-train = "patchworks denoise-train"
 
+# StarDist (patchworks.plugins.stardist), on TensorFlow for the GPU.
+[feature.stardist.pypi-dependencies]
+stardist = ">=0.9"
+tensorflow = { version = ">=2.16", extras = ["and-cuda"] }
+
+# Cellpose's cpdino models: DINOv3 is on GitHub only, under Meta's own
+# DINOv3 license.
+[feature.dino.pypi-dependencies]
+cellpose = ">=4.2"
+dinov3 = { git = "https://github.com/facebookresearch/dinov3.git" }
+
 # PlantSeg and CAREamics together: hold scipy back to what CAREamics accepts.
 [feature.plantseg-careamics.dependencies]
 scipy = "<=1.17.1"
@@ -89,6 +100,8 @@ cuda13 = { features = ["cuda13"] }
 plantseg = { features = ["plantseg"], solve-group = "plantseg" }
 careamics = { features = ["careamics"] }
 plantseg-careamics = { features = ["plantseg", "careamics", "plantseg-careamics"], solve-group = "plantseg-careamics" }
+stardist = { features = ["stardist"], solve-group = "stardist" }
+cellpose4-dino = { features = ["cp4", "dino"], solve-group = "cp4-dino" }
 cellpose4-cuda12 = { features = ["cp4", "cuda12"], solve-group = "cp4-cu12" }
 cellpose4-cuda13 = { features = ["cp4", "cuda13"], solve-group = "cp4-cu13" }
 
@@ -101,7 +114,7 @@ multi = "python scripts/run_multi.py"
 multi-slurm = "python scripts/run_multi.py --profile profile/slurm"
 check = "python scripts/check.py" # <config or multi config>: before running
 batch = "python scripts/batch.py" # <batch.yaml>: many images, the same settings
-tune = "python scripts/tune.py" # <config> --set threshold=0.03,0.05: values side by side on one tile
+tune = "python scripts/tune.py" # <config> --set threshold=0.03,0.05: values, or several configs (methods), side by side
 fetch = "python scripts/fetch_models.py" # <config or multi config>: models, on the login node
 channels = "python scripts/channels.py" # <config>: a picture per channel, once converted
 status = "python scripts/status.py" # <config or multi config>: how far it got

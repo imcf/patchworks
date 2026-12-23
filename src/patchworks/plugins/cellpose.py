@@ -129,6 +129,7 @@ def cellpose_fn(
     gpu: bool = False,
     diameter: float | None = None,
     do_3D: bool = False,
+    stitch_threshold: float | None = None,
     channels: list[int] | None = None,
     channel_axis: int | None = None,
     voxel_size: dict[str, float] | None = None,
@@ -152,6 +153,15 @@ def cellpose_fn(
     do_3D : bool, optional
         Run in 3-D mode. Each tile must contain the full z-stack — use
         `auto_tile_shape_cellpose(do_3D=True)` for appropriate tile shapes.
+    stitch_threshold : float, optional
+        The other way to 3-D objects: segment a stack plane by plane, then
+        join the outlines of neighbouring planes overlapping by at least
+        this much (intersection over union, above 0 and up to 1; 0.3 is a
+        start), with :func:`patchworks.join_planes`. One view instead of
+        three, so faster than *do_3D*, and it does not need planes that look
+        as sharp in z. Needs `do_3D=False` and tiles of several planes
+        (`auto_tile_shape_cellpose(stitch_threshold=...)`). `None` or 0
+        (default): off.
     channels : list[int], optional
         *Cellpose 3 only.* `[cytoplasm_channel, nucleus_channel]` (1-based,
         0 = greyscale). `[0, 0]` → greyscale. `[1, 2]` → cyto=ch1, nuc=ch2.
@@ -160,7 +170,7 @@ def cellpose_fn(
         `None` → greyscale input.
     voxel_size : dict[str, float], optional
         Physical voxel size as `{"z": .., "y": .., "x": ..}`. When
-        `do_3D` is set and `anisotropy` is not already in
+        `do_3D` or `stitch_threshold` is set and `anisotropy` is not already in
         `cellpose_kwargs`, it is derived from this via
         :func:`cellpose_anisotropy` -- an explicit `anisotropy=` always
         wins. The Snakemake workflow passes the image's own calibration
@@ -220,7 +230,17 @@ def cellpose_fn(
     ...                  voxel_size={"z": 0.24, "y": 0.10833, "x": 0.10833})
     """
     _require_cellpose()
-    if do_3D and voxel_size and "anisotropy" not in cellpose_kwargs:
+    if stitch_threshold and do_3D:
+        raise ValueError(
+            "stitch_threshold joins planes segmented one by one: it needs "
+            "do_3D=False"
+        )
+    if stitch_threshold and not 0 < stitch_threshold <= 1:
+        raise ValueError(
+            f"stitch_threshold must be in (0, 1]; got {stitch_threshold!r}"
+        )
+    volume = bool(do_3D or stitch_threshold)
+    if volume and voxel_size and "anisotropy" not in cellpose_kwargs:
         anisotropy = cellpose_anisotropy(voxel_size)
         if anisotropy is not None:
             logger.info(
@@ -232,7 +252,13 @@ def cellpose_fn(
             )
             cellpose_kwargs = {**cellpose_kwargs, "anisotropy": anisotropy}
     defaults = applied_defaults(
-        do_3D, {**cellpose_kwargs, "fragments": fragments, "diameter": diameter}
+        do_3D,
+        {
+            **cellpose_kwargs,
+            "fragments": fragments,
+            "diameter": diameter,
+            "stitch_threshold": stitch_threshold,
+        },
     )
     fragments = defaults.pop("fragments", None)
     cellpose_kwargs = {**cellpose_kwargs, **defaults}
@@ -249,6 +275,7 @@ def cellpose_fn(
         ranges = np.asarray(intensity_range, dtype=float).reshape(-1, 2)
         cfg["intensity_range"] = ranges.tolist()
     cfg["fragments"] = fragments
+    cfg["stitch_threshold"] = stitch_threshold or None
     return partial(_run, cellpose_dict=cfg)
 
 
@@ -549,12 +576,24 @@ def _run(block: np.ndarray, cellpose_dict: dict[str, Any]) -> np.ndarray:
         if channel_axis is not None:
             spatial.pop(channel_axis)
         squeeze = len(spatial) == 3 and spatial[0] == 1
+        threshold = cellpose_dict.get("stitch_threshold")
+        if threshold and len(spatial) == 3 and not squeeze:
+            from .._postprocess import join_planes
+
+            # stitch_threshold also tells Cellpose the planes are a stack,
+            # not channels. Its own joining is redone: it reuses ids after
+            # an empty plane (see join_planes).
+            kwargs.update(z_axis=z_axis, stitch_threshold=threshold)
+            masks = _eval_with_oom_fallback(block, kwargs, cellpose_dict)
+            masks = join_planes(np.asarray(masks).reshape(spatial), threshold)
+            return _clean(masks, cellpose_dict)
         if len(spatial) == 3 and not squeeze:
             raise ValueError(
                 f"do_3D is False but this tile has {spatial[0]} z-planes. "
                 "Cellpose would receive the stack with no z_axis and treat "
-                "the leading axis as channels. Set do_3D: true, or tile with "
-                "z=1 to segment plane by plane."
+                "the leading axis as channels. Set do_3D: true, or "
+                "stitch_threshold: 0.3 to segment plane by plane and join the "
+                "planes, or tile with z=1."
             )
         if squeeze:
             img = block[(slice(None),) * z_axis + (0,)]

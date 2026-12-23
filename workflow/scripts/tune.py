@@ -1,13 +1,20 @@
-"""Compare settings side by side on one real tile, before a run.
+"""Compare settings, or methods, side by side on one real tile, before a run.
 
     pixi run tune my_run.yaml --set threshold=0.03,0.05,0.08
     pixi run tune my_run.yaml --set diameter=20,30 --set flow_threshold=0.4,0.8
     pixi run tune my_run.yaml --set threshold=0.03,0.05 --truth truth/
+    pixi run tune cellpose.yaml dog.yaml --truth truth/
+
+Methods in different environments go on one page with `--add`:
+
+    pixi run -e cellpose4 tune cellpose.yaml --truth truth/ --add nuclei.html
+    pixi run -e stardist tune stardist.yaml --truth truth/ --add nuclei.html
 
 Every combination segments the tile with the most signal, as the run would;
 `tune.html` shows them beside each other with their object counts and times.
 With `--truth`, a folder of crops corrected by hand (`patchworks crops`),
-each is scored against them too and the best comes first. Run it where the
+each is scored against them too and the best comes first. Methods are
+compared on the same place, even where their tiles differ. Run it where the
 segmentation runs: on a GPU for Cellpose. The image must be converted.
 """
 
@@ -16,6 +23,7 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+import hashlib
 import html
 import itertools
 import json
@@ -29,10 +37,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _pw import (  # noqa: E402
     DEFAULTS,
     PREPARED_KEYS,
+    environment_problems,
     measured_fn,
     open_image,
     plan_run,
     resolve_overlap,
+    resolve_tile_shape,
     validate_config,
 )
 from check import load  # noqa: E402
@@ -176,8 +186,6 @@ def score_settings(cfg: dict, truth: dict) -> dict:
     from patchworks import normalize_overlap, score_labels
     from patchworks._truth import add_scores
 
-    from _pw import resolve_tile_shape
-
     work = cfg["work_dir"]
     image = open_image(work, cfg["channel"], cfg["level"])
     stacked = open_image(
@@ -218,65 +226,284 @@ def score_settings(cfg: dict, truth: dict) -> dict:
     return add_scores(scores)
 
 
-def tune(cfg: dict, sets: list[tuple[str, list]], truth=None) -> list[dict]:
-    """Try every combination on the fullest tile.
+def method_name(cfg: dict) -> str:
+    """What a config segments with, for the page.
 
     Parameters
     ----------
     cfg : dict
         The segmentation's config, defaults applied.
+
+    Returns
+    -------
+    str
+        The method, and its model if it has one.
+
+    Examples
+    --------
+    >>> method_name({"method": "cellpose", "cellpose": {"model": "cpsam"}})
+    'cellpose cpsam'
+    >>> method_name({"method": "custom", "custom": {"module": "my.own"}})
+    'own'
+    """
+    method = cfg.get("method", "cellpose")
+    if method == "custom":
+        spec = cfg.get("custom") or {}
+        method = str(spec.get("module", "custom")).rpartition(".")[2]
+        model = (spec.get("kwargs") or {}).get("model")
+    else:
+        model = (cfg.get(method) or {}).get("model")
+    return f"{method} {Path(str(model)).name}" if model else method
+
+
+def jobs_for(
+    named: dict[str, dict], sets: list[tuple[str, list]]
+) -> list[dict]:
+    """Every combination to try, of every segmentation.
+
+    Parameters
+    ----------
+    named : dict of str to dict
+        The segmentations' configs, defaults applied, by the name to show.
     sets : list of tuple
-        `(name, values)` as :func:`parse_set` returns them.
-    truth : str or Path, optional
-        A folder of corrected crops to score against.
+        `(name, values)` as :func:`parse_set` returns them. A name such as
+        `nuclei:diameter` is for the segmentation `nuclei` alone.
 
     Returns
     -------
     list of dict
-        `settings`, and `objects`, `seconds`, `picture` (PNG bytes) and
-        `score` (None without *truth*), or the `error` it ended with. With
-        *truth*, the best first.
-    """
-    crops = None
-    if truth is not None:
-        from patchworks._truth import read_crops
+        `label`, `method`, `settings` and `cfg` for each.
 
-        crops = read_crops(truth)
-        if not crops["crops"]:
-            raise ValueError(f"{truth} holds no crop with its masks")
+    Raises
+    ------
+    ValueError
+        When a name is for a segmentation not among them, or there are too
+        many combinations.
+    """
+    labels = list(named)
+    out = []
+    split = []
+    for name, values in sets:
+        label, _, setting = name.rpartition(":")
+        if label and label not in labels:
+            raise ValueError(
+                f"--set {name}: no segmentation {label!r} here "
+                f"({', '.join(labels)})"
+            )
+        split.append((label, setting, values))
+    for label, cfg in named.items():
+        mine = [(n, v) for to, n, v in split if to in ("", label)]
+        out += [
+            {
+                "label": label,
+                "method": method_name(new),
+                "settings": settings,
+                "cfg": new,
+            }
+            for settings, new in combinations(cfg, mine)
+        ]
+    if len(out) > MAX_TRIES:
+        raise ValueError(
+            f"{len(out)} combinations: at most {MAX_TRIES}, try fewer values"
+        )
+    return out
+
+
+def common_place(cfgs: list[dict]) -> list[int]:
+    """The tile every segmentation can take: the smallest on each axis.
+
+    Parameters
+    ----------
+    cfgs : list of dict
+        The segmentations' configs, defaults applied.
+
+    Returns
+    -------
+    list of int
+        Its shape.
+
+    Raises
+    ------
+    ValueError
+        When they are not of the same image and pyramid level.
+    """
+    tiles, images = [], []
+    for cfg in cfgs:
+        image = open_image(cfg["work_dir"], cfg["channel"], cfg["level"])
+        images.append([int(n) for n in image.shape])
+        tiles.append(resolve_tile_shape(cfg, image, cfg["work_dir"]))
+    if any(shape != images[0] for shape in images):
+        raise ValueError(
+            "these segment images of different sizes, so there is no common "
+            f"place to compare them on: {images}"
+        )
+    return [int(min(axis)) for axis in zip(*tiles)]
+
+
+def tune(
+    jobs: list[dict],
+    crops: dict | None = None,
+    box=None,
+    plane: int | None = None,
+) -> list[dict]:
+    """Try every combination on one tile.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        From :func:`jobs_for`.
+    crops : dict, optional
+        Corrected crops to score against, from `patchworks._truth.read_crops`.
+    plane : int, optional
+        The plane of a 3-D tile to draw. Default: where the first try finds
+        the most objects, for every try on the same place.
+    box : list of list of int, optional
+        `[start, stop]` per axis, the place to segment. Default: the first
+        try's tile with the most signal, for every try (each its own when
+        `tile_shape` is what is compared).
+
+    Returns
+    -------
+    list of dict
+        `label`, `method`, `settings`, and `objects`, `seconds`, `box` and
+        `plane` (where), `picture` (a PNG, base64) and `score` (None without
+        *crops*), or the `error` it ended with.
+    """
+    tile = None
+    if box is None and len({j["label"] for j in jobs}) > 1:
+        firsts = {j["label"]: j["cfg"] for j in reversed(jobs)}
+        tile = common_place(list(firsts.values()))
+    shared = not any("tile_shape" in j["settings"] for j in jobs)
     tries = []
-    combos = combinations(cfg, sets)
     with tempfile.TemporaryDirectory() as tmp:
-        for i, (settings, new) in enumerate(combos, 1):
-            shown = ", ".join(f"{k}={v}" for k, v in settings.items())
-            print(f"[tune] {i}/{len(combos)}: {shown}", file=sys.stderr)
-            row: dict = {"settings": settings, "score": None}
+        for i, job in enumerate(jobs, 1):
+            shown = ", ".join(f"{k}={v}" for k, v in job["settings"].items())
+            print(
+                f"[tune] {i}/{len(jobs)}: {job['label']} ({job['method']}) "
+                f"{shown}",
+                file=sys.stderr,
+            )
+            new = job["cfg"]
+            row: dict = {k: job[k] for k in ("label", "method", "settings")}
+            row["score"] = None
             try:
+                missing = environment_problems(new)
+                if missing:
+                    raise RuntimeError(
+                        " ".join(missing) + " Compare it from there with --add."
+                    )
                 validate_config(new)
                 png = Path(tmp) / f"{i}.png"
-                plan = plan_run(new, sample=1, preview=str(png), remember=False)
+                plan = plan_run(
+                    {**new, "tile_shape": tile} if tile and not box else new,
+                    sample=1,
+                    preview=str(png),
+                    remember=False,
+                    region=box,
+                    plane=plane,
+                )
+                if shared:
+                    box, plane = plan["preview_box"], plan["preview_plane"]
                 row.update(
                     objects=plan["preview_objects"],
                     seconds=plan["seconds_per_tile"],
-                    tile=plan["preview_tile"],
-                    picture=png.read_bytes(),
+                    box=plan["preview_box"],
+                    plane=plan["preview_plane"],
+                    picture=base64.b64encode(png.read_bytes()).decode(),
                 )
                 if crops is not None:
                     row["score"] = score_settings(new, crops)
             except Exception as exc:  # noqa: BLE001 - the others go on
                 row["error"] = f"{type(exc).__name__}: {exc}"
             tries.append(row)
-    if crops is not None:
-        # The same objects found: the better outlines first.
-        tries.sort(
-            key=lambda t: (
-                (t["score"]["f1"], t["score"]["mean_iou"] or 0.0)
-                if t["score"]
-                else (-1.0, 0.0)
-            ),
-            reverse=True,
-        )
     return tries
+
+
+def best_first(tries: list[dict]) -> list[dict]:
+    """The tries in order of their score.
+
+    Parameters
+    ----------
+    tries : list of dict
+        From :func:`tune`.
+
+    Returns
+    -------
+    list of dict
+        The most objects found first, then the better outlines; those
+        without a score last. Unchanged when none has one.
+    """
+    return sorted(
+        tries,
+        key=lambda t: (
+            (t["score"]["f1"], t["score"]["mean_iou"] or 0.0)
+            if t["score"]
+            else (-1.0, 0.0)
+        ),
+        reverse=True,
+    )
+
+
+def truth_id(crops: dict | None) -> str | None:
+    """A fingerprint of the corrected crops, to add only comparable scores.
+
+    Parameters
+    ----------
+    crops : dict or None
+        From `patchworks._truth.read_crops`.
+
+    Returns
+    -------
+    str or None
+        It changes when a mask is corrected further; None without crops.
+    """
+    if crops is None:
+        return None
+    import numpy as np
+
+    digest = hashlib.sha256()
+    for crop in crops["crops"]:
+        digest.update(str(crop["box"]).encode())
+        digest.update(np.ascontiguousarray(crop["truth"], "<i8").tobytes())
+    return digest.hexdigest()
+
+
+def earlier(page: Path, image: list[int], truth: str | None) -> dict:
+    """What an earlier call compared, to add to.
+
+    Parameters
+    ----------
+    page : Path
+        The HTML page; its tries are in the `.json` beside it.
+    image : list of int
+        The shape of the image compared on now.
+    truth : str or None
+        :func:`truth_id` of the crops given now.
+
+    Returns
+    -------
+    dict
+        `box`, `plane` and `tries`; None and empty for a new page.
+
+    Raises
+    ------
+    ValueError
+        When the page is of another image, or scored on other crops.
+    """
+    data = page.with_suffix(".json")
+    if not data.is_file():
+        return {"box": None, "plane": None, "tries": []}
+    old = json.loads(data.read_text(encoding="utf-8"))
+    if old["image"] != image:
+        raise ValueError(
+            f"{page} compares on an image of {old['image']}, not {image}"
+        )
+    if old["truth"] != truth:
+        raise ValueError(
+            f"{page} was not scored on these crops (none then or now, or "
+            "corrected since): give the same --truth, or another page"
+        )
+    return old
 
 
 def write_page(tries: list[dict], label: str, out: Path) -> None:
@@ -287,7 +514,7 @@ def write_page(tries: list[dict], label: str, out: Path) -> None:
     tries : list of dict
         From :func:`tune`.
     label : str
-        The segmentation's name.
+        The page's title: the segmentation's name, or several.
     out : Path
         The HTML file.
     """
@@ -296,16 +523,29 @@ def write_page(tries: list[dict], label: str, out: Path) -> None:
 
     esc = html.escape
     scored = any(t["score"] for t in tries)
-    names = list(tries[0]["settings"])
-    cols = [*names, "objects", "s per tile"]
+    names = list(dict.fromkeys(n for t in tries for n in t["settings"]))
+    several = len({(t["label"], t["method"]) for t in tries}) > 1
+    lead = ["segmentation", "method"] if several else []
+    cols = [*lead, *names, "objects", "s per tile"]
     if scored:
         cols += ["F1", "IoU", "matched", *ERRORS, "invented"]
     rows, cards = [], []
     for t in tries:
         title = ", ".join(f"{k} = {v}" for k, v in t["settings"].items())
-        cells = [str(v) for v in t["settings"].values()]
+        cells = [
+            "default"
+            if t["settings"].get(n, "") is None
+            else str(t["settings"].get(n, ""))
+            for n in names
+        ]
+        if several:
+            cells = [t["label"], t["method"], *cells]
+            title = f"{t['label']}: {t['method']}" + (
+                f", {title}" if title else ""
+            )
+        title = title or t["method"]
         if "error" in t:
-            cells += ["failed", *[""] * (len(cols) - len(names) - 1)]
+            cells += ["failed", *[""] * (len(cols) - len(cells) - 1)]
             body = f'<p class="bad">{esc(t["error"])}</p>'
         else:
             cells += [f"{t['objects']:,}", f"{t['seconds']:.1f}"]
@@ -318,30 +558,35 @@ def write_page(tries: list[dict], label: str, out: Path) -> None:
                     *(str(s[e]) for e in ERRORS),
                     str(s["invented"]),
                 ]
-            data = base64.b64encode(t["picture"]).decode()
             body = (
                 f'<img alt="Tile with {t["objects"]} objects outlined" '
-                f'src="data:image/png;base64,{data}">'
+                f'src="data:image/png;base64,{t["picture"]}">'
             )
         rows.append(
             "<tr>" + "".join(f"<td>{esc(c)}</td>" for c in cells) + "</tr>"
         )
         cards.append(f"<section><h3>{esc(title)}</h3>{body}</section>")
     head = "".join(f"<th>{esc(c)}</th>" for c in cols)
-    tile = next((t["tile"] for t in tries if "tile" in t), None)
-    note = (
-        f"Tile {tile}, the one with the most signal: the image, and the "
-        "objects outlined."
-        if tile is not None
-        else ""
-    )
+    shown = next((t for t in tries if "box" in t), {})
+    box, plane = shown.get("box"), shown.get("plane")
+    note = ""
+    if box is not None:
+        place = ", ".join(
+            f"{a} {lo}-{hi}" for a, (lo, hi) in zip("zyx"[-len(box) :], box)
+        )
+        note = (
+            f"The tile with the most signal ({place}): the image, and the "
+            "objects outlined"
+            + ("" if plane is None else f" in plane z {box[0][0] + plane}")
+            + ". The first of each method also loads its model."
+        )
     if scored:
         note += " Scored on the corrected crops, the best first."
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{esc(label)}: settings compared</title><style>{_CSS}"
+        f"<title>{esc(label)}: compared</title><style>{_CSS}"
         "main{max-width:1500px}.tries{display:grid;gap:0 18px;"
         "grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr))}"
         "</style>"
@@ -351,6 +596,63 @@ def write_page(tries: list[dict], label: str, out: Path) -> None:
         f'<div class="tries">{"".join(cards)}</div></main></body></html>',
         encoding="utf-8",
     )
+
+
+def _configs(
+    paths: list[str], only: list[str] | None, files: bool = False
+) -> dict[str, dict]:
+    """The segmentations named on the command line.
+
+    Parameters
+    ----------
+    paths : list of str
+        Run configs, or multi configs.
+    only : list of str or None
+        The segmentations to keep; a multi config of several needs it, as
+        its segmentations are usually of different things.
+    files : bool, optional
+        Always put the config's file in the name; default only where two
+        segmentations are called the same (two ways to make `nuclei`).
+
+    Returns
+    -------
+    dict of str to dict
+        Their configs, defaults applied, by the name to show.
+
+    Raises
+    ------
+    ValueError
+        When a file or a segmentation is missing, or a multi config does not
+        say which.
+    """
+    bases = _config_bases(Path(__file__).resolve().parent.parent)
+    out: list[tuple[str, dict]] = []
+    for name in paths:
+        path = _resolve(name, *bases)
+        if not path.is_file():
+            raise ValueError(f"{name} not found")
+        found = load(path)[1]
+        if only:
+            found = [c for c in found if c["label_name"] in only]
+        elif len(found) > 1:
+            raise ValueError(
+                f"{name}: name the segmentations to compare with --only: "
+                + ", ".join(c["label_name"] for c in found)
+            )
+        out += [(path.stem, c) for c in found]
+    labels = [c["label_name"] for _, c in out]
+    missing = [name for name in only or [] if name not in labels]
+    if missing or not out:
+        raise ValueError(f"no segmentation named {', '.join(missing)}")
+    named: dict[str, dict] = {}
+    for stem, cfg in out:
+        label = cfg["label_name"]
+        if files or labels.count(label) > 1:
+            label = f"{label} ({stem})"
+        if label in named:
+            raise ValueError(f"{label} is given twice")
+        named[label] = cfg
+    return named
 
 
 def main() -> int:
@@ -365,51 +667,121 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("config", help="a run config, or a multi config")
+    parser.add_argument(
+        "config",
+        nargs="+",
+        help="a run config, or a multi config; several to compare methods",
+    )
     parser.add_argument(
         "--set",
         dest="sets",
         action="append",
-        required=True,
+        default=[],
         metavar="NAME=V1,V2",
         help="a setting and its values; again for another setting (every "
-        "combination is tried)",
+        "combination is tried). LABEL:NAME=V1,V2 for one segmentation only",
     )
     parser.add_argument(
-        "--only", metavar="LABEL", help="which one of a multi config"
+        "--only",
+        metavar="LABEL",
+        action="append",
+        help="which one of a multi config; again for several",
     )
     parser.add_argument(
         "--truth", metavar="FOLDER", help="corrected crops to score against"
     )
-    parser.add_argument(
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument(
         "--out",
         metavar="FILE",
-        help="default: <work_dir>/<label_name>/tune.html",
+        help="default: <work_dir>/<label_name>/tune.html, or "
+        "<work_dir>/methods.html for several segmentations",
+    )
+    where.add_argument(
+        "--add",
+        metavar="FILE",
+        help="add to the page of an earlier call, on the same tile (created "
+        "if it is not there): for methods in different environments",
     )
     args = parser.parse_args()
-    path = _resolve(
-        args.config, *_config_bases(Path(__file__).resolve().parent.parent)
-    )
-    if not path.is_file():
-        sys.exit(f"[tune] ERROR: {args.config} not found")
-    cfgs = {c["label_name"]: c for c in load(path)[1]}
-    if args.only:
-        cfgs = {k: v for k, v in cfgs.items() if k == args.only}
-    if len(cfgs) != 1:
-        sys.exit(
-            "[tune] ERROR: name one segmentation with --only"
-            + (f": {', '.join(cfgs)}" if cfgs else f" ({args.only} is not one)")
-        )
-    label, cfg = next(iter(cfgs.items()))
     try:
-        tries = tune(cfg, [parse_set(s) for s in args.sets], args.truth)
+        named = _configs(args.config, args.only, files=bool(args.add))
+        if len(named) == 1 and not args.sets and not args.add:
+            raise ValueError(
+                "nothing to compare: give values with --set, several "
+                "configs, or a page with --add"
+            )
+        jobs = jobs_for(named, [parse_set(s) for s in args.sets])
+        crops = None
+        if args.truth:
+            from patchworks._truth import read_crops
+
+            crops = read_crops(args.truth)
+            if not crops["crops"]:
+                raise ValueError(f"{args.truth} holds no crop with its masks")
+        first = next(iter(named.values()))
+        name = (
+            "methods.html"
+            if len(named) > 1
+            else f"{first['label_name']}/tune.html"
+        )
+        out = Path(args.add or args.out or Path(first["work_dir"]) / name)
+        image = [
+            int(n)
+            for n in open_image(
+                first["work_dir"], first["channel"], first["level"]
+            ).shape
+        ]
+        truth = truth_id(crops)
+        old = (
+            earlier(out, image, truth)
+            if args.add
+            else {"box": None, "plane": None, "tries": []}
+        )
+        tries = tune(jobs, crops, old["box"], old["plane"])
     except (ValueError, FileNotFoundError) as exc:
         sys.exit(f"[tune] ERROR: {exc}")
-    out = Path(args.out or Path(cfg["work_dir"]) / label / "tune.html")
-    write_page(tries, label, out)
+
+    def key(t: dict) -> str:
+        """What makes a try the same as one of an earlier call.
+
+        Parameters
+        ----------
+        t : dict
+            A try.
+
+        Returns
+        -------
+        str
+        """
+        return json.dumps([t["label"], t["method"], t["settings"]], default=str)
+
+    again = {key(t) for t in tries}
+    tries = [*(t for t in old["tries"] if key(t) not in again), *tries]
+    if crops is not None:
+        tries = best_first(tries)
+    labels = dict.fromkeys(t["label"] for t in tries)
+    write_page(tries, ", ".join(labels), out)
+    shown = next((t for t in tries if "box" in t), {})
+    box, plane = shown.get("box"), shown.get("plane")
+    out.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "image": image,
+                "truth": truth,
+                "box": box,
+                "plane": plane,
+                "tries": tries,
+            },
+            default=str,
+        ),
+        encoding="utf-8",
+    )
     for t in tries:
         print(
-            json.dumps({k: v for k, v in t.items() if k != "picture"}),
+            json.dumps(
+                {k: v for k, v in t.items() if k != "picture"}, default=str
+            ),
             flush=True,
         )
     print(f"[tune] {out}")

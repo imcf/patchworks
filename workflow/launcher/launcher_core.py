@@ -46,6 +46,9 @@ PLANTSEG_SEGMENTATIONS = (
 )
 # The PlantSeg modes that use nuclei: from a channel or another segmentation.
 PLANTSEG_NUCLEI = ("lifted_multicut", "nuclei_watershed")
+STARDIST_MODULE = "patchworks.plugins.stardist"
+# StarDist's pretrained models for fluorescence; a trained one by its folder.
+STARDIST_MODELS = ("2D_versatile_fluo", "2D_paper_dsb2018", "3D_demo")
 
 LOG_DIR = ".streamlit_launcher_logs"
 REGISTRY = f"{LOG_DIR}/jobs.jsonl"
@@ -362,6 +365,8 @@ def build_config(v: dict[str, Any]) -> dict[str, Any]:
             "do_3D": v.get("cp_do_3d", True),
             "gpu": v.get("cp_gpu", True),
         }
+        if v.get("cp_stitch_threshold") and not cellpose["do_3D"]:
+            cellpose["stitch_threshold"] = float(v["cp_stitch_threshold"])
         cellpose.update(_yaml_or(v.get("cp_extra_kwargs", ""), {}) or {})
         cfg["cellpose"] = cellpose
     elif method == "dog":
@@ -410,6 +415,18 @@ def build_config(v: dict[str, Any]) -> dict[str, Any]:
         cfg["method"] = "custom"
         cfg["custom"] = {
             "module": SEEDED[method],
+            "function": "segment",
+            "kwargs": kwargs,
+        }
+    elif method == "stardist":
+        kwargs = {"model": v.get("sd_model") or STARDIST_MODELS[0]}
+        for key in ("prob_thresh", "nms_thresh", "stitch_threshold"):
+            if v.get(f"sd_{key}"):  # 0: StarDist's own
+                kwargs[key] = float(v[f"sd_{key}"])
+        kwargs.update(_yaml_or(v.get("sd_extra_kwargs", ""), {}) or {})
+        cfg["method"] = "custom"
+        cfg["custom"] = {
+            "module": STARDIST_MODULE,
             "function": "segment",
             "kwargs": kwargs,
         }
@@ -505,6 +522,11 @@ def config_problems(cfg: dict[str, Any]) -> list[str]:
         problems.append(
             f"{cfg['label_name']}: the watershed grows cells from nuclei: give "
             "a nuclei channel, or another segmentation's nuclei"
+        )
+    if module == STARDIST_MODULE and cfg.get("nuclei_channel") is not None:
+        problems.append(
+            f"{cfg['label_name']}: StarDist segments one channel: set channel "
+            "to the nuclei and clear nuclei_channel"
         )
     if module == SEEDED["plantseg"]:
         needs = kwargs.get("segmentation") in PLANTSEG_NUCLEI
@@ -696,6 +718,8 @@ ENVIRONMENTS = {
     "cuda13": {"cupy"},
     "plantseg": {"plantseg", "cupy"},
     "careamics": {"careamics"},
+    "stardist": {"stardist"},
+    "cellpose4-dino": {"dinov3"},
     "plantseg-careamics": {"plantseg", "cupy", "careamics"},
     "cellpose4-cuda12": {"cupy"},
     "cellpose4-cuda13": {"cupy"},
@@ -720,9 +744,15 @@ def needed_packages(cfg: dict[str, Any]) -> dict[str, str]:
     """
     needs: dict[str, str] = {}
     custom = cfg.get("custom") or {}
+    if cfg.get("method") == "cellpose":
+        model = str((cfg.get("cellpose") or {}).get("model", ""))
+        if model.startswith("cpdino"):
+            needs["dinov3"] = model
     if cfg.get("method") == "custom":
         if str(custom.get("module", "")).endswith("plugins.plantseg"):
             needs["plantseg"] = "PlantSeg"
+        if custom.get("module") == STARDIST_MODULE:
+            needs["stardist"] = "StarDist"
         if (custom.get("kwargs") or {}).get("use_gpu"):
             needs["cupy"] = "use_gpu"
     if cfg.get("dilate_gpu"):
@@ -1760,8 +1790,17 @@ CELLPOSE_MODELS_COMMAND = (
     "from patchworks.plugins.cellpose import available_models; "
     'print("MODELS:" + json.dumps(available_models()))\''
 )
-# When the cluster cannot say: Cellpose 4's model, then Cellpose 3's.
-CELLPOSE_FALLBACK_MODELS = ["cpsam", "cyto3", "nuclei", "cyto2"]
+# When the cluster cannot say: Cellpose 4's models (from 4.2 but for cpsam),
+# then Cellpose 3's.
+CELLPOSE_FALLBACK_MODELS = [
+    "cpsam_v2",
+    "cpsam",
+    "cpdino",
+    "cpdino-vitb",
+    "cyto3",
+    "nuclei",
+    "cyto2",
+]
 
 
 def parse_models(output: str) -> list[str]:
@@ -3622,6 +3661,7 @@ ADVANCED_ONLY: dict[str, tuple[str, dict[str, Any]]] = {
         "more Cellpose settings",
         {"cpx": "", "norm": "image"},
     ),
+    "stardist_more": ("more StarDist settings", {"sdx": ""}),
     "seeded_more": ("foreground and more settings", {"fg": "otsu", "px": ""}),
     "dog_low_threshold": ("low_threshold (dim ends)", {"dlt": 0.0}),
     "dog_gpu": ("DoG on the GPU", {"dg": False}),
@@ -3833,6 +3873,8 @@ def segmentation_state(cfg: dict[str, Any], k: str = "") -> dict[str, Any]:
     method = cfg.get("method", "cellpose")
     if method == "custom" and custom.get("module") == DOG_MODULE:
         method = "dog"
+    if method == "custom" and custom.get("module") == STARDIST_MODULE:
+        method = "stardist"
     for name, module in SEEDED.items():
         if method == "custom" and custom.get("module") == module:
             method = name
@@ -3849,6 +3891,7 @@ def segmentation_state(cfg: dict[str, Any], k: str = "") -> dict[str, Any]:
         v["cpd"] = float(cp.pop("diameter", None) or 0.0)
         v["cp3"] = bool(cp.pop("do_3D", False))
         v["cpg"] = bool(cp.pop("gpu", True))
+        v["cps"] = float(cp.pop("stitch_threshold", None) or 0.0)
         v["cpx"] = yaml.safe_dump(cp, sort_keys=False).strip() if cp else ""
         v["norm"] = cfg.get("normalize", "image")
     elif method in SEEDED:
@@ -3888,6 +3931,13 @@ def segmentation_state(cfg: dict[str, Any], k: str = "") -> dict[str, Any]:
             v["ni"] = float(decon.get("nimm", 1.3))
             dup = decon.get("dup_rev_z")
             v["dup"] = "auto" if dup == "auto" else "on" if dup else "off"
+    elif method == "stardist":
+        kw = dict(custom.get("kwargs") or {})
+        v["sdm"] = _text(kw.pop("model", STARDIST_MODELS[0]))
+        v["sdp"] = float(kw.pop("prob_thresh", None) or 0.0)
+        v["sdn"] = float(kw.pop("nms_thresh", None) or 0.0)
+        v["sds"] = float(kw.pop("stitch_threshold", None) or 0.0)
+        v["sdx"] = yaml.safe_dump(kw, sort_keys=False).strip() if kw else ""
     elif method == "custom":
         v["cm"] = _text(custom.get("module"))
         v["cf"] = _text(custom.get("function", "segment"))
