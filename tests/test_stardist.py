@@ -4,6 +4,7 @@ import json
 import pickle
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -29,7 +30,7 @@ def sd(monkeypatch):
         channels = 1
 
         def __init__(self, config=None, name=None, basedir=None):
-            self.name = f"{basedir}/{name}"
+            self.name = str(Path(basedir or "") / name)
             self.config = types.SimpleNamespace(
                 n_dim=self.n_dim,
                 n_channel_in=self.channels,
